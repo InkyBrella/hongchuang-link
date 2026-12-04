@@ -1,0 +1,101 @@
+{
+  "schemaVersion": 1,
+  "connectionProbe": [
+    {
+      "id": "https-ok",
+      "transport": "https",
+      "state": "succeeded",
+      "errorCode": null
+    },
+    {
+      "id": "wss-ok",
+      "transport": "wss",
+      "state": "succeeded",
+      "errorCode": null
+    },
+    {
+      "id": "tls-ca",
+      "transport": "https",
+      "state": "failed",
+      "errorCode": "certificateRejected"
+    },
+    {
+      "id": "tls-ip",
+      "transport": "https",
+      "state": "failed",
+      "errorCode": "certificateRejected"
+    },
+    {
+      "id": "offline",
+      "transport": "https",
+      "state": "offline",
+      "errorCode": "deviceOffline"
+    },
+    {
+      "id": "timeout",
+      "transport": "wss",
+      "state": "failed",
+      "errorCode": "timeout"
+    }
+  ],
+  "screenCapture": [
+    {
+      "id": "consent",
+      "state": "awaitingConsent",
+      "errorCode": null
+    },
+    {
+      "id": "denied",
+      "state": "failed",
+      "errorCode": "permissionDenied"
+    },
+    {
+      "id": "capturing",
+      "state": "capturing",
+      "errorCode": null
+    },
+    {
+      "id": "stopped",
+      "state": "stopped",
+      "errorCode": null
+    }
+  ],
+  "pasteboard": [
+    {
+      "id": "ready",
+      "state": "ready",
+      "errorCode": null,
+      "text": "鸿窗互联合成测试"
+    },
+    {
+      "id": "empty",
+      "state": "empty",
+      "errorCode": "emptyClipboard",
+      "text": null
+    },
+    {
+      "id": "non-text",
+      "state": "failed",
+      "errorCode": "nonTextClipboard",
+      "text": null
+    },
+    {
+      "id": "too-large",
+      "state": "failed",
+      "errorCode": "textTooLarge",
+      "text": null
+    },
+    {
+      "id": "read-failed",
+      "state": "failed",
+      "errorCode": "readFailed",
+      "text": null
+    },
+    {
+      "id": "idle",
+      "state": "idle",
+      "errorCode": null,
+      "text": null
+    }
+  ]
+}
