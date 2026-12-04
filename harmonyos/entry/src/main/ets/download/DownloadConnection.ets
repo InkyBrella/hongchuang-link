@@ -1,0 +1,97 @@
+import { http } from '@kit.NetworkKit';
+import { loadStoredPairing, StoredPairing } from '../pairing/PairingAsset';
+import { pairedTransferRequest } from '../pairing/PairingConnection';
+import { isUploadIdentifier, maxUploadSize, validTransferChunkSize } from '../upload/UploadFile';
+
+const offersPath = '/v1/offers';
+
+export interface DownloadOffer {
+  offerId: string;
+  fileName: string;
+  size: number;
+  sha256: string;
+  chunkSize: number;
+}
+
+interface OfferList {
+  offers: DownloadOffer[];
+}
+
+export class OfferChangedError extends Error {
+  constructor() {
+    super('Windows 上的分享已失效或更换，请重新查找分享。');
+  }
+}
+
+export function validDownloadOffer(offer: DownloadOffer | null): boolean {
+  return offer !== null && isUploadIdentifier(offer.offerId) && typeof offer.fileName === 'string' &&
+    offer.fileName.length > 0 && offer.fileName.length <= 1020 && offer.fileName !== '.' && offer.fileName !== '..' &&
+    !/[\/\\\u0000-\u001F]/.test(offer.fileName) && Number.isSafeInteger(offer.size) &&
+    offer.size >= 0 && offer.size <= maxUploadSize && typeof offer.sha256 === 'string' &&
+    /^[a-f0-9]{64}$/.test(offer.sha256) && validTransferChunkSize(offer.chunkSize);
+}
+
+export async function downloadPairing(deviceId: string): Promise<StoredPairing> {
+  const pairing = await loadStoredPairing();
+  if (pairing === undefined || pairing.deviceId !== deviceId) {
+    throw new Error('配对已变化，请从当前设备重新查找分享。');
+  }
+  return pairing;
+}
+
+function checkDownloadResponse(response: http.HttpResponse): void {
+  if (response.responseCode === http.ResponseCode.OK) {
+    return;
+  }
+  if (response.responseCode === 404 || response.responseCode === 410) {
+    throw new OfferChangedError();
+  }
+  if (response.responseCode === 401) {
+    throw new Error('设备凭证已失效，请重新配对。');
+  }
+  throw new Error(`Windows 返回 HTTP ${response.responseCode}。`);
+}
+
+export async function findDownloadOffer(deviceId: string): Promise<DownloadOffer | undefined> {
+  const pairing = await downloadPairing(deviceId);
+  const response = await pairedTransferRequest(pairing, http.RequestMethod.GET, offersPath);
+  if (response.responseCode === 404) {
+    return undefined;
+  }
+  checkDownloadResponse(response);
+  if (typeof response.result === 'string') {
+    const list = JSON.parse(response.result) as OfferList | null;
+    if (list !== null && Array.isArray(list.offers)) {
+      if (list.offers.length === 0) {
+        return undefined;
+      }
+      if (list.offers.length === 1 && validDownloadOffer(list.offers[0])) {
+        return list.offers[0];
+      }
+    }
+  }
+  throw new Error('Windows 返回了无效的分享列表。');
+}
+
+export async function verifyDownloadOffer(pairing: StoredPairing, offer: DownloadOffer): Promise<void> {
+  const response = await pairedTransferRequest(pairing, http.RequestMethod.GET, `${offersPath}/${offer.offerId}`);
+  checkDownloadResponse(response);
+  if (typeof response.result === 'string') {
+    const current = JSON.parse(response.result) as DownloadOffer | null;
+    if (current !== null && validDownloadOffer(current) && current.offerId === offer.offerId &&
+      current.size === offer.size && current.sha256 === offer.sha256 && current.chunkSize === offer.chunkSize) {
+      return;
+    }
+  }
+  throw new OfferChangedError();
+}
+
+export async function downloadBlock(pairing: StoredPairing, offer: DownloadOffer, offset: number): Promise<ArrayBuffer> {
+  const response = await pairedTransferRequest(pairing, http.RequestMethod.GET,
+    `${offersPath}/${offer.offerId}/chunks/${offset}`, undefined, 15000, offer.chunkSize);
+  checkDownloadResponse(response);
+  if (!(response.result instanceof ArrayBuffer) || response.result.byteLength !== Math.min(offer.chunkSize, offer.size - offset)) {
+    throw new Error('Windows 返回的下载数据长度不正确。');
+  }
+  return response.result;
+}

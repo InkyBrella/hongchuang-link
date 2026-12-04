@@ -1,0 +1,7 @@
+[
+  { "state": "ready", "devices": [{ "id": "sample-pc", "displayName": "演示电脑", "online": true }] },
+  { "state": "empty", "devices": [] },
+  { "state": "offline", "devices": [{ "id": "sample-pc", "displayName": "演示电脑", "online": false }] },
+  { "state": "permissionDenied", "devices": [] },
+  { "state": "failed", "devices": [] }
+]
