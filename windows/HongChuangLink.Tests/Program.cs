@@ -63,6 +63,15 @@ Require(!shutdown.IsCancellationRequested, "shutdown with idle WebSocket");
 await wrongAddressHost.StopAsync(token);
 Console.WriteLine("PASS: HTTPS health, WSS fragmented echo, TLS rejection, message limits, and host shutdown.");
 
+if (OperatingSystem.IsWindows())
+{
+    H264DecoderTests.Run();
+}
+else
+{
+    Console.WriteLine("SKIP: Media Foundation requires Windows.");
+}
+
 static SocketsHttpHandler CreateHandler(X509Certificate2 authority)
 {
     var policy = new X509ChainPolicy

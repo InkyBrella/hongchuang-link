@@ -20,9 +20,10 @@
 
 - HarmonyOS HAP 由 DevEco API 26 SDK 构建，产物同时声明 API 24 为目标和最低版本。已有 ArkTS 上传、下载代码的异常标注警告随迁移保留。
 - Windows 使用 Windows 11 23H2 和 .NET SDK 10.0.404。Release 构建零警告。回环集成测试覆盖 HTTPS 健康检查、HTTPS/WSS 拒绝错误 CA 与 IP SAN、分片回显、4096 字节上限、二进制拒绝和带空闲连接的宿主关闭。
+- Windows 本机的 Media Foundation H.264 原型已通过。系统解码器输出两帧 64×64 NV12，测试核对帧数、尺寸和红蓝像素。缺少 SPS/PPS 的样本失败，随后可创建新解码器继续解码。测试输入是合成 Annex B 码流，手机采集和媒体传输待联调。
 - API 24 模拟器可安装和启动独立测试包。测试包使用专用包名，避免覆盖模拟器里已有的签名版。
 - API 24 模拟器通过 HDC 反向转发访问 Windows 探针。Network Kit WSS 用正确 CA 收到回显，用另一 CA 连接失败。HTTPS 在新端点首先使用错误 CA 时返回 2300060，改用正确 CA 和 PIN 后返回 200。在同一进程内成功请求后再换错误 CA 仍返回 200，设置 `Connection: close` 也复现。HTTPS 复用后的信任验证和移动端错误 IP SAN 待查。
-- 实体机目标为 Mate 60 Pro，之前的 File-Transfer 调试包在 HarmonyOS 7.0.0.111（API 26）安装。迁移后的双端真机 HTTPS/WSS 验收、屏幕采集以及解码待完成。之前的 WLAN 使用两个不同的 IPv4 /22 网段，TLS 路由可达，仍需在目标同网段场景复测。
+- 实体机目标为 Mate 60 Pro，之前的 File-Transfer 调试包在 HarmonyOS 7.0.0.111（API 26）安装。迁移后的双端真机 HTTPS/WSS 验收、屏幕采集以及手机码流解码待完成。之前的 WLAN 使用两个不同的 IPv4 /22 网段，TLS 路由可达，仍需在目标同网段场景复测。
 - 旧版 Go 服务的文件传输结果属于迁移前基线。C# 配对、持久化、授权与传输等待 M1 实现和复验。
 
 每项按独立验收条件审核、测试，再审核暂存内容并执行 `git diff --cached --check` 后提交。真机、模拟器和 Windows 本机结果分别记录。
