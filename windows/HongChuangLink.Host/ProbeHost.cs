@@ -13,8 +13,13 @@ namespace HongChuangLink.Host;
 public static class ProbeHost
 {
     private const int MaxMessageBytes = 4096;
+    private static ReadOnlySpan<byte> ControlProbe => "HongChuang-Link M0 WSS probe"u8;
 
-    public static WebApplication Build(IPAddress address, int port, X509Certificate2 serverCertificate)
+    public static WebApplication Build(IPAddress address, int port, X509Certificate2 serverCertificate) =>
+        Build(address, port, serverCertificate, null);
+
+    public static WebApplication Build(IPAddress address, int port, X509Certificate2 serverCertificate,
+        Action? onControlProbeReceived)
     {
         if (address.AddressFamily != AddressFamily.InterNetwork ||
             address.GetAddressBytes()[0] is 0 or >= 224)
@@ -29,11 +34,13 @@ public static class ProbeHost
         var app = builder.Build();
         app.UseWebSockets();
         app.MapGet("/v1/health", () => Results.Json(new { status = "ok", protocolVersion = 1 }));
-        app.MapGet("/m0/control-probe", context => EchoAsync(context, app.Lifetime.ApplicationStopping));
+        app.MapGet("/m0/control-probe", context =>
+            EchoAsync(context, app.Lifetime.ApplicationStopping, onControlProbeReceived, app.Logger));
         return app;
     }
 
-    private static async Task EchoAsync(HttpContext context, CancellationToken stoppingToken)
+    private static async Task EchoAsync(HttpContext context, CancellationToken stoppingToken,
+        Action? onControlProbeReceived, ILogger logger)
     {
         if (!context.WebSockets.IsWebSocketRequest)
         {
@@ -71,6 +78,11 @@ public static class ProbeHost
 
                 if (result.EndOfMessage)
                 {
+                    if (message.AsSpan(0, length).SequenceEqual(ControlProbe))
+                    {
+                        NotifyControlProbe(onControlProbeReceived, logger);
+                    }
+
                     await socket.SendAsync(message.AsMemory(0, length), WebSocketMessageType.Text, true, cancellation);
                     length = 0;
                 }
@@ -83,6 +95,23 @@ public static class ProbeHost
         catch (WebSocketException)
         {
             socket.Abort();
+        }
+    }
+
+    private static void NotifyControlProbe(Action? onControlProbeReceived, ILogger logger)
+    {
+        if (onControlProbeReceived is null)
+        {
+            return;
+        }
+
+        try
+        {
+            onControlProbeReceived();
+        }
+        catch (Exception error)
+        {
+            logger.LogError(error, "Control probe observer failed.");
         }
     }
 }

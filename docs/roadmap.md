@@ -21,6 +21,7 @@
 - [x] 双端独立构建，Windows 回环 HTTPS/WSS 与合成 H.264 解码。
 - [x] 交付 Gemini 诊断命令、状态、错误码和合成夹具。
 - [x] Windows 探针提供错误 IP SAN 测试入口，保留正确证书的默认用法。
+- [x] Windows 探针显示合成 WSS 消息的收件回执。Windows Release 回环通过，API 24 模拟器用独立 HAP 经 HDC 反向转发，用正确证书完成 HTTPS 健康检查和 WSS 回显，Windows 控制台显示回执。API 26 真机未连接，实体机和证书错误路径仍按下一项验收。
 - [ ] API 24 模拟器及 API 26 真机分别验证 HTTPS/WSS 的正确 CA、错误 CA、错误 IP SAN，以及 HTTPS 信任参数改变后的行为。
 - [ ] 真机授权原生采集，Windows 解码手机码流。分别记录切应用、拒绝和系统停止结果。
 - [ ] 执行独立 PasteButton 验证，分别记录 API 24 模拟器与 API 26 真机的点击读取行为。

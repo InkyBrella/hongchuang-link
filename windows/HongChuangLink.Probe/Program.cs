@@ -37,7 +37,8 @@ if (args.Length == 6)
 try
 {
     using var identity = ProbeIdentity.Create(certificateAddress);
-    await using var app = ProbeHost.Build(address, port, identity.ServerCertificate);
+    await using var app = ProbeHost.Build(address, port, identity.ServerCertificate,
+        () => Console.WriteLine("Received HongChuang-Link M0 WSS probe"));
     await app.StartAsync();
     Console.WriteLine($"M0 probe listening on https://{address}:{port}");
     if (!certificateAddress.Equals(address))

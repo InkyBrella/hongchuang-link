@@ -11,7 +11,9 @@ using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 var token = cancellation.Token;
 using var identity = ProbeIdentity.Create(IPAddress.Loopback);
 using var mismatched = ProbeIdentity.Create(IPAddress.Parse("127.0.0.2"));
-await using var host = ProbeHost.Build(IPAddress.Loopback, 0, identity.ServerCertificate);
+var controlProbeCount = 0;
+await using var host = ProbeHost.Build(IPAddress.Loopback, 0, identity.ServerCertificate,
+    () => Interlocked.Increment(ref controlProbeCount));
 await using var wrongAddressHost = ProbeHost.Build(IPAddress.Loopback, 0, mismatched.ServerCertificate);
 await host.StartAsync(token);
 await wrongAddressHost.StartAsync(token);
@@ -38,12 +40,28 @@ await RejectTlsAsync(() => wrongCaSocket.ConnectAsync(WebSocketUri(origin), wron
 using var wrongIpSocket = new ClientWebSocket();
 await RejectTlsAsync(() => wrongIpSocket.ConnectAsync(WebSocketUri(wrongAddress), wrongTransport, token), "WSS wrong IP SAN");
 
+var probe = Encoding.UTF8.GetBytes("HongChuang-Link M0 WSS probe");
 using (var socket = new ClientWebSocket())
 {
     await socket.ConnectAsync(WebSocketUri(origin), wsTransport, token);
     await socket.SendAsync(Encoding.UTF8.GetBytes("HongChuang"), WebSocketMessageType.Text, false, token);
     await socket.SendAsync(Encoding.UTF8.GetBytes("-Link"), WebSocketMessageType.Text, true, token);
     await RequireEchoAsync(socket, Encoding.UTF8.GetBytes("HongChuang-Link"), token);
+    Require(Volatile.Read(ref controlProbeCount) == 0, "generic text does not register a receipt");
+
+    // The exact fixture is a fragment of a different message, so it must not count.
+    var suffix = Encoding.UTF8.GetBytes(" extra");
+    await socket.SendAsync(probe, WebSocketMessageType.Text, false, token);
+    await socket.SendAsync(suffix, WebSocketMessageType.Text, true, token);
+    await RequireEchoAsync(socket, [.. probe, .. suffix], token);
+    Require(Volatile.Read(ref controlProbeCount) == 0, "fixture prefix does not register a receipt");
+
+    var split = probe.Length / 2;
+    await socket.SendAsync(probe.AsMemory(0, split), WebSocketMessageType.Text, false, token);
+    await socket.SendAsync(probe.AsMemory(split), WebSocketMessageType.Text, true, token);
+    await RequireEchoAsync(socket, probe, token);
+    Require(Volatile.Read(ref controlProbeCount) == 1, "fragmented control probe registers one receipt");
+
     var maxMessage = Encoding.UTF8.GetBytes(new string('a', 4096));
     await socket.SendAsync(maxMessage, WebSocketMessageType.Text, true, token);
     await RequireEchoAsync(socket, maxMessage, token);
@@ -51,8 +69,25 @@ using (var socket = new ClientWebSocket())
 }
 await RequireCloseAsync(origin, wsTransport, new byte[4097], WebSocketMessageType.Text,
     WebSocketCloseStatus.MessageTooBig, token);
-await RequireCloseAsync(origin, wsTransport, new byte[1], WebSocketMessageType.Binary,
+await RequireCloseAsync(origin, wsTransport, probe, WebSocketMessageType.Binary,
     WebSocketCloseStatus.InvalidMessageType, token);
+Require(Volatile.Read(ref controlProbeCount) == 1, "rejected inputs do not register a receipt");
+
+await using var throwingHost = ProbeHost.Build(IPAddress.Loopback, 0, identity.ServerCertificate,
+    () => throw new InvalidOperationException("observer"));
+await throwingHost.StartAsync(token);
+var throwingOrigin = new Uri(throwingHost.Urls.Single());
+using (var socket = new ClientWebSocket())
+{
+    await socket.ConnectAsync(WebSocketUri(throwingOrigin), wsTransport, token);
+    await socket.SendAsync(probe, WebSocketMessageType.Text, true, token);
+    await RequireEchoAsync(socket, probe, token);
+    var after = Encoding.UTF8.GetBytes("after");
+    await socket.SendAsync(after, WebSocketMessageType.Text, true, token);
+    await RequireEchoAsync(socket, after, token);
+    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+}
+await throwingHost.StopAsync(token);
 
 using var idle = new ClientWebSocket();
 await idle.ConnectAsync(WebSocketUri(origin), wsTransport, token);
@@ -61,7 +96,7 @@ shutdown.CancelAfter(TimeSpan.FromSeconds(3));
 await host.StopAsync(shutdown.Token);
 Require(!shutdown.IsCancellationRequested, "shutdown with idle WebSocket");
 await wrongAddressHost.StopAsync(token);
-Console.WriteLine("PASS: HTTPS health, WSS fragmented echo, TLS rejection, message limits, and host shutdown.");
+Console.WriteLine("PASS: HTTPS health, WSS fragmented echo, control probe receipt, TLS rejection, message limits, and host shutdown.");
 
 if (OperatingSystem.IsWindows())
 {
