@@ -20,7 +20,7 @@
 
 - [x] 双端独立构建，Windows 回环 HTTPS/WSS 与合成 H.264 解码。
 - [x] 交付 Gemini 诊断命令、状态、错误码和合成夹具。
-- [ ] Windows 探针提供错误 IP SAN 测试入口，保留正确证书的默认用法。
+- [x] Windows 探针提供错误 IP SAN 测试入口，保留正确证书的默认用法。
 - [ ] API 24 模拟器及 API 26 真机分别验证 HTTPS/WSS 的正确 CA、错误 CA、错误 IP SAN，以及 HTTPS 信任参数改变后的行为。
 - [ ] 真机授权原生采集，Windows 解码手机码流。分别记录切应用、拒绝和系统停止结果。
 - [ ] 执行独立 PasteButton 验证，分别记录 API 24 模拟器与 API 26 真机的点击读取行为。
@@ -29,6 +29,7 @@
 
 - HarmonyOS HAP 由 DevEco API 26 SDK 构建，产物同时声明 API 24 为目标和最低版本。已有 ArkTS 上传、下载代码的异常标注警告随迁移保留。
 - Windows 使用 Windows 11 23H2 和 .NET SDK 10.0.404。Release 构建零警告。回环集成测试覆盖 HTTPS 健康检查、HTTPS/WSS 拒绝错误 CA 与 IP SAN、分片回显、4096 字节上限、二进制拒绝和带空闲连接的宿主关闭。
+- Windows 本机补测了探针 CLI 的默认 IP SAN、显式 IP SAN 不匹配及无效参数。使用探针输出的受信任 CA 时，默认地址返回 HTTP 200，地址与 IP SAN 不匹配时客户端拒绝证书。
 - Windows 本机的 Media Foundation H.264 原型已通过。系统解码器输出两帧 64×64 NV12，测试核对帧数、尺寸和红蓝像素。缺少 SPS/PPS 的样本失败，随后可创建新解码器继续解码。测试输入是合成 Annex B 码流，手机采集和媒体传输待联调。
 - API 24 模拟器可安装和启动独立测试包。测试包使用专用包名，避免覆盖模拟器里已有的签名版。
 - API 24 模拟器通过 HDC 反向转发访问 Windows 探针。Network Kit WSS 用正确 CA 收到回显，用另一 CA 连接失败。HTTPS 在新端点首先使用错误 CA 时返回 2300060，改用正确 CA 和 PIN 后返回 200。在同一进程内成功请求后再换错误 CA 仍返回 200，设置 `Connection: close` 也复现。HTTPS 复用后的信任验证和移动端错误 IP SAN 待查。

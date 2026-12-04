@@ -10,22 +10,40 @@ if (args is ["--help"])
     return 0;
 }
 
-if (args is not ["--host", var host, "--port", var portText] ||
-    !IPAddress.TryParse(host, out var address) ||
-    address.AddressFamily != AddressFamily.InterNetwork ||
-    address.GetAddressBytes()[0] is 0 or >= 224 ||
-    !int.TryParse(portText, out var port) || port is < 1 or > 65535)
+if (args.Length is not (4 or 6) ||
+    args[0] != "--host" ||
+    args[2] != "--port" ||
+    (args.Length == 6 && args[4] != "--certificate-ip") ||
+    !IPAddress.TryParse(args[1], out var address) ||
+    !IsUnicastIpv4(address) ||
+    !int.TryParse(args[3], out var port) || port is < 1 or > 65535)
 {
     PrintUsage();
     return 2;
 }
 
+var certificateAddress = address;
+if (args.Length == 6)
+{
+    if (!IPAddress.TryParse(args[5], out var parsedCertificate) || !IsUnicastIpv4(parsedCertificate))
+    {
+        PrintUsage();
+        return 2;
+    }
+
+    certificateAddress = parsedCertificate;
+}
+
 try
 {
-    using var identity = ProbeIdentity.Create(address);
+    using var identity = ProbeIdentity.Create(certificateAddress);
     await using var app = ProbeHost.Build(address, port, identity.ServerCertificate);
     await app.StartAsync();
     Console.WriteLine($"M0 probe listening on https://{address}:{port}");
+    if (!certificateAddress.Equals(address))
+    {
+        Console.WriteLine($"Certificate IP (SAN): {certificateAddress}");
+    }
     Console.WriteLine($"CA DER (Base64): {identity.CaDerBase64}");
     Console.WriteLine($"Server public-key PIN: {identity.ServerPublicKeyPin}");
     await app.WaitForShutdownAsync();
@@ -37,4 +55,8 @@ catch (IOException error)
     return 1;
 }
 
-static void PrintUsage() => Console.WriteLine("Usage: HongChuangLink.Probe --host <unicast IPv4> --port <1-65535>");
+static bool IsUnicastIpv4(IPAddress candidate) =>
+    candidate.AddressFamily == AddressFamily.InterNetwork &&
+    candidate.GetAddressBytes()[0] is > 0 and < 224;
+
+static void PrintUsage() => Console.WriteLine("Usage: HongChuangLink.Probe --host <unicast IPv4> --port <1-65535> [--certificate-ip <unicast IPv4>]");
