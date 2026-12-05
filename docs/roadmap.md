@@ -23,7 +23,7 @@
 - [x] Mate 60 Pro（HarmonyOS 7.0.0.111 / API 26）安装签名调试包。程序化读取邀请，经 USB HDC 反向转发访问 Windows 配对宿主。手机使用正式客户端兑换凭证、存取 Asset 并分两块上传 1,048,699 字节；Windows 只收到一份文件，内容及 SHA-256 一致。此测试不覆盖相机扫码、文件选择器或直接 WLAN 连接。
 - [x] 2026-12-05，Mate 60 Pro（API 26）用正常调试包完成实体扫码、确认和选择文件，经同一 WLAN 直传到 WinUI（HDC 反向转发已关闭）。WinUI「收件箱 → 实际接收」显示正确名称和 249,924 字节；落盘文件只有一份，SHA-256 与手机提交的值一致。
 - [x] Windows → HarmonyOS 单文件反向传输后端：已配对宿主提供当前一个文件的 offer 发现、详情和 1 MiB 分块下载；校验配对 bearer、源分块摘要、SHA-256 元数据，取消、替换、源文件失效和停止宿主后撤销旧 offer。`D:\dotnet\dotnet.exe` Windows Release 全解方案构建 0 警告/错误，全量集成测试覆盖新路由并回归配对、HarmonyOS 上传和 H.264 解码。
-- [ ] nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）反向下载实机联调待验收。设备已通过 HDC 识别，本轮尚未安装或运行该下载流程。
+- [x] 2026-12-05，nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）通过直接 WLAN 完成真实配对和 Windows → HarmonyOS 反向传输。客户端下载 1,048,713 字节测试文件，UI 显示 SHA-256 校验通过；保存至 Download 后通过 HDC `stat` 和 `sha256sum` 复核，文件大小与 Windows 源文件相同，SHA-256 为 `2da6a10998237f60868ff8b625ad85f72bc80d84211f0bb8f1722133511cf5bc`。
 - [ ] API 24 模拟器反向下载发现、分块接收和 SHA-256 校验待验收。
 - [ ] API 24 模拟器本轮未连接，M1 配对和上传兼容性待复测。
 - [ ] 跨宿主重启恢复配对、显式撤销、产品控制连接、反向传输及双向 1 GiB 故障恢复仍待 M1 验收。当前停止接收后需要重新扫码。

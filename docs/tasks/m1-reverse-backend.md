@@ -7,7 +7,7 @@
 - 安全与生命周期：同一时刻最多一个活动分享；仅当前 PairingSession 设备凭证可读取；对外不返回本机路径；取消、替换、宿主停止或源文件失效后，旧 offer 不得继续读取。
 - 基线：已验收提交 `afaa85b`，原仓库 `D:\Workspace\HarmoryOS\HongChuang_Link` 的 `main`。
 - 工作区：独立 worktree `C:\Users\Sinis\.codex\worktrees\m1-reverse-backend\HongChuang_Link`，分支 `codex/m1-reverse-backend`。禁止改动原 M0 worktree，不提交、合并或推送 `main`。
-- 后续实体机目标：用户已接入 nova 14 Ultra。HDC 当前报告型号 `MRT-AL10`、API `26`、软件版本 `7.0.0.111(SP12C00E111R5P2)`。本轮反向传输尚未在该设备上验收。
+- nova 14 Ultra：2026-12-05 已完成 API 26 实机反向传输验收，使用正式客户端通过 WLAN 配对，发现并下载完整测试文件，设备端 SHA-256 与 Windows 源文件一致。具体记录见下方。
 - 验收：用 `D:\dotnet\dotnet.exe` 构建 Windows Release 并运行全量集成测试；覆盖无分享、未授权、正常分块、错误偏移、取消/替换后旧分享失效，并回归配对及 HarmonyOS 上传。按仓库 `AGENTS.md` 审查暂存差异并执行 `git diff --cached --check` 后，按独立功能提交本分支。
 - 真机验收：没有运行或无法复现的 API 24 模拟器与 API 26 实体机用例标为待验收；不得把 Windows 测试写成设备通过。签名、凭证和测试文件不入 Git。
 
@@ -52,7 +52,7 @@
 ### 当前未解决
 
 - 本轮范围内无需修改 ArkTS 下载业务，现有 `DownloadConnection.ets` 与 `DownloadTask.ets` 已实现发现、重新核对 offer、分块落盘及最终 SHA-256 校验；本轮 HAP 编译通过，但没有为真机签名安装。
-- nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）上的反向下载实机联调待验收。API 24 模拟器反向下载待验收。
+- nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）反向下载已验收。API 24 模拟器反向下载仍待验收。
 - WinUI 页面尚未接入本轮提供的服务调用；按任务约束，本轮未修改 XAML、`MainWindow`、产品页面或 `DownloadPanel`。
 - 本轮变更将作为 `codex/m1-reverse-backend` 上的单功能提交，不推送或合并 `main`。
 
@@ -60,12 +60,15 @@
 
 - [x] HDC 已识别 nova 14 Ultra，设备型号为 `MRT-AL10`，API 26，HarmonyOS `7.0.0.111(SP12C00E111R5P2)`；已安装的 `com.example.HWtransfer` 调试包可启动。
 - [x] Windows WLAN 与手机 `wlan0` 位于同一 `/22` 子网。手机进入开发诊断页并启动系统扫码器。
-- [ ] 真实配对和反向下载尚未开始。手机读取到的是演示设备状态，没有已保存的真实配对；启动时生成的一次性配对码超过两分钟有效期且未收到配对请求，已停止对应临时宿主。
+- [x] 随后使用新的配对码完成真实配对；Windows Host 日志确认 `PAIRED`，正式诊断页显示已配对 Windows `100.68.6.81:8443`，设备 ID 为 `8KN1xf2pihGuu02YfcwcQQ`。
+- [x] Windows Host 配对成功后发布 `m1-reverse-fixture.bin`，大小 `1,048,713` 字节，offer SHA-256 为 `2da6a10998237f60868ff8b625ad85f72bc80d84211f0bb8f1722133511cf5bc`。鸿蒙正式下载面板显示接收 `1,048,713 / 1,048,713` 字节及“SHA-256 校验通过”。
+- [x] 在文件保存选择器中将文件保存到 Download；使用 HDC 对设备落盘文件执行 `stat` 和 `sha256sum`，文件大小为 `1,048,713`，SHA-256 与 Windows 源文件及 offer 元数据完全一致。Windows 与手机使用同一 `/22` WLAN 子网，本次为直接 WLAN 联调。
 - 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe list targets`、`hdc shell param get const.product.model`、`hdc shell param get const.ohos.apiversion`、`hdc shell param get const.product.software.version`、`hdc shell ifconfig wlan0`、`hdc shell bm dump -n com.example.HWtransfer`、`hdc shell aa start -a EntryAbility -b com.example.HWtransfer`、`hdc shell uitest uiInput click 636 795`。
-- 未解决项：需要在用户准备好即时扫码时启动新临时宿主，再完成配对、发现、分块下载、手机保存和最终 SHA-256 核对。签名、凭证和测试样例仍在 Git 外。
-- 下一步：收到用户可即时扫码的确认后重新启动临时宿主，显示新配对码，在 nova 14 Ultra 上完成下载验收并记录结果。
+- 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe -t 5KTUT25514009184 shell uitest dumpLayout`、`uitest uiInput click`、`shell stat /storage/media/100/local/files/Docs/Download/m1-reverse-fixture.bin`、`shell sha256sum /storage/media/100/local/files/Docs/Download/m1-reverse-fixture.bin`。
+- 未解决项：API 24 模拟器 M1 反向下载仍待验收。测试用 CA、配对凭证及源文件仍在 Git 外。
+- 下一步：为 API 24 模拟器准备可达 Windows WLAN 的网络路径，完成配对、分享发现、分块下载、保存和 SHA-256 核对。
 
 ### 下一步
 
-1. 后续在 nova 14 Ultra 与 API 24 模拟器分别执行配对后发现、分块接收和 SHA-256 校验联调，并把两端设备结果单独记录。
+1. 在 API 24 模拟器执行配对后发现、分块接收和 SHA-256 校验联调，并单独记录结果。
 2. WinUI 前端调用已交付的 `DiagnosticsHostService` 发布、取消和状态读取接口，再进行端到端 WLAN 验收。
