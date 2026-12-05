@@ -1,6 +1,6 @@
 # 鸿窗互联开发路线图
 
-以同一 Git 仓库管理两个独立工程。HarmonyOS 端迁移已有 ArkTS 业务，Windows 端使用 C#/.NET 后端和 WinUI 3 + XAML 前端。现有手机调试页随工程迁移，由 Gemini 接手产品界面。旧 File-Transfer 工作区作为迁移前的参考。
+以同一 Git 仓库管理两个独立工程。HarmonyOS 端迁移已有 ArkTS 业务并构建产品界面，Windows 端使用 C#/.NET 后端和 WinUI 3 + XAML 前端。现有手机调试页随工程保留在开发诊断入口中。旧 File-Transfer 工作区作为迁移前的参考。
 
 ## 连接体验
 

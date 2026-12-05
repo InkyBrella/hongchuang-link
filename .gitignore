@@ -26,3 +26,6 @@
 *.dpapi
 pairing-*.png
 /test-artifacts/
+/AGENTS.md
+/CLAUDE.md
+/protocol/frontend-handoff.md
