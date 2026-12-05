@@ -6,6 +6,19 @@ import { clearDownload, DownloadControl, DownloadDraft, loadDownloadDraft, recei
 
 const noSpaceLeftCode = 13900025;
 
+function formatOfferBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} 字节`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB（${bytes} 字节）`;
+  }
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB（${bytes} 字节）`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB（${bytes} 字节）`;
+}
+
 @Component
 export struct DownloadPanel {
   @Prop @Watch('restoreDownload') deviceId: string = '';
@@ -18,6 +31,7 @@ export struct DownloadPanel {
   @State private verified: boolean = false;
   @State private loading: boolean = true;
   @State private downloading: boolean = false;
+  @State private cancelling: boolean = false;
   private control: DownloadControl | undefined = undefined;
 
   aboutToAppear(): void {
@@ -56,6 +70,7 @@ export struct DownloadPanel {
     this.status = '';
     this.savedBytes = 0;
     this.verified = false;
+    this.cancelling = false;
   }
 
   private async findShare(): Promise<void> {
@@ -118,6 +133,7 @@ export struct DownloadPanel {
     } finally {
       this.control = undefined;
       this.downloading = false;
+      this.cancelling = false;
       this.working = false;
     }
   }
@@ -125,7 +141,11 @@ export struct DownloadPanel {
   private async cancelDownload(): Promise<void> {
     const context = this.getUIContext().getHostContext();
     if (this.control !== undefined) {
+      if (this.control.cancelled || this.cancelling) {
+        return;
+      }
       this.control.cancelled = true;
+      this.cancelling = true;
       this.status = '正在取消下载…';
       return;
     }
@@ -173,20 +193,74 @@ export struct DownloadPanel {
     }
   }
 
+  private stateBadgeLabel(): string {
+    if (this.verified) {
+      return '校验通过 · 待保存';
+    }
+    if (this.downloading) {
+      return this.cancelling ? '正在取消' : '正在下载';
+    }
+    if (this.draft !== undefined) {
+      return '下载中断 · 可继续';
+    }
+    return '等待下载';
+  }
+
+  private progressPercent(size: number): number {
+    if (size <= 0) {
+      return this.verified ? 100 : 0;
+    }
+    return Math.min(100, Math.max(0, Math.floor((this.savedBytes * 100) / size)));
+  }
+
   build() {
     Column({ space: 10 }) {
       if (this.offer === undefined) {
         Button('查找 Windows 分享')
           .id('download-find')
+          .width('100%')
           .enabled(!this.working && !this.blocked && !this.loading)
           .onClick(() => { this.findShare(); })
       } else {
+        Row({ space: 8 }) {
+          Text(this.stateBadgeLabel())
+            .fontSize(11)
+            .fontColor('#0A59F7')
+            .backgroundColor('#DCE8FF')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(4)
+          Blank()
+          if (this.draft === undefined && !this.verified) {
+            Button('重新查找')
+              .id('download-refresh')
+              .fontSize(12)
+              .height(28)
+              .backgroundColor('#E6E8EB')
+              .fontColor('#182431')
+              .enabled(!this.working && !this.blocked && !this.loading)
+              .onClick(() => { this.findShare(); })
+          }
+        }
+        .width('100%')
+
         Text(this.offer.fileName)
           .id('download-file-name')
+          .fontSize(16)
           .fontWeight(FontWeight.Medium)
+          .fontColor('#182431')
+
+        Text(`文件大小：${formatOfferBytes(this.offer.size)}`)
+          .id('download-file-size')
+          .fontSize(13)
+          .fontColor('#465367')
+
         if (this.draft !== undefined) {
-          Text(`手机已保存 ${this.savedBytes} / ${this.offer.size} 字节`)
+          Progress({ value: this.progressPercent(this.offer.size), total: 100 })
+            .width('100%')
+          Text(`手机已保存 ${this.savedBytes} / ${this.offer.size} 字节（${this.progressPercent(this.offer.size)}%）`)
             .id('download-progress')
+            .fontSize(13)
+            .fontColor('#465367')
         }
         Row({ space: 12 }) {
           if (this.verified) {
@@ -200,15 +274,19 @@ export struct DownloadPanel {
               .enabled(!this.working && !this.blocked)
               .onClick(() => { this.startDownload(); })
           }
-          Button('取消下载')
+          Button(this.draft === undefined && !this.downloading ? '放弃此次分享' : '取消下载')
             .id('download-cancel')
-            .enabled(this.downloading || (!this.working && !this.blocked))
+            .backgroundColor('#E6E8EB')
+            .fontColor('#182431')
+            .enabled((this.downloading && !this.cancelling) || (!this.working && !this.blocked))
             .onClick(() => { this.cancelDownload(); })
         }
       }
       if (this.status.length > 0) {
         Text(this.status)
           .id('download-status')
+          .fontSize(13)
+          .fontColor('#182431')
       }
     }
     .width('100%')

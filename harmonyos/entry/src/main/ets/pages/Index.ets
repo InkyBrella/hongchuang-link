@@ -13,8 +13,9 @@ import {
 } from '../model/FrontendModels';
 import { ScanConfirmView, ScreenShareView } from '../components/PairingAndShareViews';
 import { SendConfirmView, SettingsPrivacyView } from '../components/SendAndSettingsViews';
-import { DeviceDetailView, DevicesTabView, TransfersTabView } from '../components/TabsAndDetailViews';
+import { DeviceDetailView, DevicesTabView, ReceiveShareView, TransfersTabView } from '../components/TabsAndDetailViews';
 import { DiagnosticsView } from '../diagnostics/DiagnosticsView';
+import { loadPairingSummary, SavedPairingSummary } from '../pairing/PairingAsset';
 
 interface ScenarioOption {
   key: MockScenario;
@@ -45,6 +46,8 @@ struct Index {
   @State private notifications: NotificationSourceItem[] = [];
   @State private scanCase: ScanMockCase = 'valid';
   @State private pasteCase: PasteMockCase = 'normalText';
+  @State private savedPairing: SavedPairingSummary | undefined = undefined;
+  @State private loadingPairing: boolean = false;
 
   private scenarios: ScenarioOption[] = [
     { key: 'ready', label: '在线' },
@@ -56,6 +59,21 @@ struct Index {
 
   aboutToAppear(): void {
     this.applyScenario('ready');
+    this.refreshSavedPairing();
+  }
+
+  private async refreshSavedPairing(): Promise<void> {
+    if (this.loadingPairing) {
+      return;
+    }
+    this.loadingPairing = true;
+    try {
+      this.savedPairing = await loadPairingSummary();
+    } catch (_) {
+      this.savedPairing = undefined;
+    } finally {
+      this.loadingPairing = false;
+    }
   }
 
   private applyScenario(next: MockScenario): void {
@@ -184,7 +202,10 @@ struct Index {
 
   private routeTitle(name: string): string {
     if (name === 'PairAndUpload') {
-      return '配对与文件发送';
+      return '配对与文件互传';
+    }
+    if (name === 'ReceiveShare') {
+      return '接收电脑分享';
     }
     if (name === 'ScanConfirm') {
       return '扫码与确认配对';
@@ -234,6 +255,14 @@ struct Index {
                 this.navStack.pop();
               },
               onOpenRealDiag: () => { this.openRoute('PairAndUpload'); }
+            })
+          } else if (name === 'ReceiveShare') {
+            ReceiveShareView({
+              hasPairing: this.savedPairing !== undefined,
+              pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
+              pairedDeviceId: this.savedPairing !== undefined ? this.savedPairing.deviceId : '',
+              onOpenPair: () => { this.openRoute('PairAndUpload'); },
+              onRefreshPairing: () => { this.refreshSavedPairing(); }
             })
           } else if (name === 'DeviceDetail') {
             if (this.devices.length > 0) {
@@ -298,6 +327,7 @@ struct Index {
     }
     .title(this.routeTitle(name))
     .backgroundColor('#F5F7FB')
+    .onShown(() => { this.refreshSavedPairing(); })
   }
 
   build() {
@@ -380,6 +410,8 @@ struct Index {
             Scroll() {
               DevicesTabView({
                 devices: this.devices,
+                hasPairing: this.savedPairing !== undefined,
+                pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
                 onOpenRoute: (r: string) => { this.openRoute(r); }
               })
             }
@@ -393,7 +425,10 @@ struct Index {
             Scroll() {
               TransfersTabView({
                 transfers: this.transfers,
-                onAction: (id: string, act: string) => { this.handleTransferAction(id, act); }
+                hasPairing: this.savedPairing !== undefined,
+                pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
+                onAction: (id: string, act: string) => { this.handleTransferAction(id, act); },
+                onOpenRoute: (r: string) => { this.openRoute(r); }
               })
             }
             .width('100%')
@@ -411,6 +446,7 @@ struct Index {
     }
     .mode(NavigationMode.Stack)
     .hideTitleBar(true)
+    .onNavBarStateChange((isVisible: boolean) => { if (isVisible) { this.refreshSavedPairing(); } })
     .navDestination(this.PageRouter)
   }
 }
