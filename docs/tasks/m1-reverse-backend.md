@@ -56,6 +56,15 @@
 - WinUI 页面尚未接入本轮提供的服务调用；按任务约束，本轮未修改 XAML、`MainWindow`、产品页面或 `DownloadPanel`。
 - 本轮变更将作为 `codex/m1-reverse-backend` 上的单功能提交，不推送或合并 `main`。
 
+### 2026-12-05 nova 14 Ultra 联调准备
+
+- [x] HDC 已识别 nova 14 Ultra，设备型号为 `MRT-AL10`，API 26，HarmonyOS `7.0.0.111(SP12C00E111R5P2)`；已安装的 `com.example.HWtransfer` 调试包可启动。
+- [x] Windows WLAN 与手机 `wlan0` 位于同一 `/22` 子网。手机进入开发诊断页并启动系统扫码器。
+- [ ] 真实配对和反向下载尚未开始。手机读取到的是演示设备状态，没有已保存的真实配对；启动时生成的一次性配对码超过两分钟有效期且未收到配对请求，已停止对应临时宿主。
+- 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe list targets`、`hdc shell param get const.product.model`、`hdc shell param get const.ohos.apiversion`、`hdc shell param get const.product.software.version`、`hdc shell ifconfig wlan0`、`hdc shell bm dump -n com.example.HWtransfer`、`hdc shell aa start -a EntryAbility -b com.example.HWtransfer`、`hdc shell uitest uiInput click 636 795`。
+- 未解决项：需要在用户准备好即时扫码时启动新临时宿主，再完成配对、发现、分块下载、手机保存和最终 SHA-256 核对。签名、凭证和测试样例仍在 Git 外。
+- 下一步：收到用户可即时扫码的确认后重新启动临时宿主，显示新配对码，在 nova 14 Ultra 上完成下载验收并记录结果。
+
 ### 下一步
 
 1. 后续在 nova 14 Ultra 与 API 24 模拟器分别执行配对后发现、分块接收和 SHA-256 校验联调，并把两端设备结果单独记录。
