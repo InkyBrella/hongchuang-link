@@ -1,6 +1,8 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.WebSockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
@@ -23,6 +25,9 @@ var wrongAddress = new Uri(wrongAddressHost.Urls.Single());
 using var trusted = new HttpClient(CreateHandler(identity.Authority));
 using var untrusted = new HttpClient(CreateHandler(mismatched.Authority));
 using var trustedWrongAddress = new HttpClient(CreateHandler(mismatched.Authority));
+
+using var uploadsDisabled = await trusted.GetAsync(new Uri(origin, "/v1/uploads/AAAAAAAAAAAAAAAAAAAAAA"), token);
+Require(uploadsDisabled.StatusCode == HttpStatusCode.NotFound, "uploads disabled without configuration");
 
 using var health = JsonDocument.Parse(await trusted.GetStringAsync(new Uri(origin, "/v1/health"), token));
 Require(health.RootElement.GetProperty("status").GetString() == "ok" &&
@@ -98,6 +103,9 @@ Require(!shutdown.IsCancellationRequested, "shutdown with idle WebSocket");
 await wrongAddressHost.StopAsync(token);
 Console.WriteLine("PASS: HTTPS health, WSS fragmented echo, control probe receipt, TLS rejection, message limits, and host shutdown.");
 
+await RunUploadTestsAsync(trusted, identity.ServerCertificate, token);
+Console.WriteLine("PASS: Resumable upload authentication, validation, chunks, idempotency, conflicts, restart recovery, integrity, completion, and cancellation.");
+
 if (OperatingSystem.IsWindows())
 {
     H264DecoderTests.Run();
@@ -169,3 +177,307 @@ static void Require(bool condition, string test)
         throw new InvalidOperationException($"Failed: {test}");
     }
 }
+
+static async Task RunUploadTestsAsync(HttpClient client, X509Certificate2 certificate, CancellationToken token)
+{
+    var root = Path.Combine(Path.GetTempPath(), "hcl-upload-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    var bearer = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
+    var multi = new byte[3 * 1024 * 1024 + 7];
+    new Random(1234).NextBytes(multi);
+    var multiSha = Sha256(multi);
+    const string multiName = "multi.bin";
+    string multiId;
+    string multiRequestId;
+
+    try
+    {
+        Uri origin;
+        await using (var host = ProbeHost.Build(IPAddress.Loopback, 0, certificate, null, bearer, root))
+        {
+            await host.StartAsync(token);
+            origin = new Uri(host.Urls.Single());
+
+            var anonymous = await SendAsync(client, new HttpRequestMessage(HttpMethod.Get,
+                new Uri(origin, "/v1/uploads/AAAAAAAAAAAAAAAAAAAAAA")), token);
+            Require(anonymous.Status == HttpStatusCode.Unauthorized && Code(anonymous.Body) == "unauthorized",
+                "upload unauthorized");
+            var wrongToken = await SendAsync(client, Authorized(HttpMethod.Get,
+                new Uri(origin, "/v1/uploads/AAAAAAAAAAAAAAAAAAAAAA"), bearer + "x"), token);
+            Require(wrongToken.Status == HttpStatusCode.Unauthorized && Code(wrongToken.Body) == "unauthorized",
+                "upload wrong bearer token");
+
+            await RequireRejectedAsync(client, origin, bearer, "bad/name.bin", 10, Sha256([1, 2, 3]), token);
+            await RequireRejectedAsync(client, origin, bearer, "CON .txt", 10, Sha256([1, 2, 3]), token);
+            await RequireRejectedAsync(client, origin, bearer, new string('a', 256), 10, Sha256([1, 2, 3]), token);
+            await RequireRejectedAsync(client, origin, bearer, "name.bin", -1, Sha256([1, 2, 3]), token);
+            await RequireRejectedAsync(client, origin, bearer, "name.bin", 10, "ABC", token);
+            await RequireRejectedAsync(client, origin, bearer, "name.bin", 9 * 1024L * 1024 * 1024, Sha256([1]), token);
+            var badRequest = await SendAsync(client, Authorized(HttpMethod.Post, new Uri(origin, "/v1/uploads"), bearer,
+                JsonBody(new { requestId = "short", fileName = "name.bin", size = 10, sha256 = Sha256([1]) })), token);
+            Require(badRequest.Status == HttpStatusCode.BadRequest && Code(badRequest.Body) == "invalid_request_id",
+                "upload invalid request id");
+
+            multiRequestId = RequestId();
+            var created = await CreateAsync(client, origin, bearer, multiRequestId, multiName, multi.Length, multiSha, token);
+            Require(created.Status == HttpStatusCode.Created, "upload created");
+            multiId = Field(created.Body, "uploadId")!;
+            Require(Field(created.Body, "state") == "receiving" && Field(created.Body, "chunkSize") == "1048576" &&
+                Field(created.Body, "committedOffset") == "0", "upload initial status");
+
+            var repeat = await CreateAsync(client, origin, bearer, multiRequestId, multiName, multi.Length,
+                multiSha, token);
+            Require(repeat.Status == HttpStatusCode.OK && Field(repeat.Body, "uploadId") == multiId,
+                "upload idempotent create");
+
+            var conflict = await CreateAsync(client, origin, bearer, multiRequestId, "other.bin",
+                multi.Length, multiSha, token);
+            Require(conflict.Status == HttpStatusCode.Conflict && Code(conflict.Body) == "upload_request_conflict",
+                "upload request conflict");
+
+            var busy = await CreateAsync(client, origin, bearer, RequestId(), "second.bin", 4, Sha256([4]), token);
+            Require(busy.Status == HttpStatusCode.Conflict && Code(busy.Body) == "upload_in_progress",
+                "upload single active transfer");
+
+            var concurrent = await Task.WhenAll(
+                PutChunkAsync(client, origin, bearer, multiId, 0, multi, 0, 1024 * 1024, token),
+                PutChunkAsync(client, origin, bearer, multiId, 0, multi, 0, 1024 * 1024, token));
+            Require(concurrent.Count(result => result.Status == HttpStatusCode.OK) == 1 &&
+                concurrent.Count(result => result.Status == HttpStatusCode.Conflict && Code(result.Body) == "offset_conflict") == 1,
+                "concurrent duplicate chunks commit once");
+
+            var replay = await PutChunkAsync(client, origin, bearer, multiId, 0, multi, 0, 1024 * 1024, token);
+            Require(replay.Status == HttpStatusCode.Conflict && Code(replay.Body) == "offset_conflict",
+                "upload stale offset rejected");
+
+            var shortChunk = await PutChunkAsync(client, origin, bearer, multiId, 1024 * 1024, multi, 0, 100, token);
+            Require(shortChunk.Status == HttpStatusCode.Conflict, "upload body length rejected");
+
+            var reconciling = await SendAsync(client, Authorized(HttpMethod.Get,
+                new Uri(origin, $"/v1/uploads/{multiId}"), bearer), token);
+            Require(reconciling.Status == HttpStatusCode.OK && Field(reconciling.Body, "committedOffset") == "1048576",
+                "upload status reconciliation");
+
+            if (OperatingSystem.IsWindows())
+            {
+                var metadataPath = Path.Combine(root, "uploads", multiId, "meta.json");
+                using (new FileStream(metadataPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var persistenceFailure = await PutChunkAsync(client, origin, bearer, multiId, 1024 * 1024,
+                        multi, 1024 * 1024, 1024 * 1024, token);
+                    Require(persistenceFailure.Status == HttpStatusCode.InternalServerError &&
+                        Code(persistenceFailure.Body) == "storage_write_failed",
+                        $"metadata persistence failure response ({(int)persistenceFailure.Status} {persistenceFailure.Body})");
+                }
+
+                var unchanged = await SendAsync(client, Authorized(HttpMethod.Get,
+                    new Uri(origin, $"/v1/uploads/{multiId}"), bearer), token);
+                Require(Field(unchanged.Body, "committedOffset") == "1048576",
+                    "metadata persistence failure keeps committed offset");
+            }
+
+            var retriedChunk = await PutChunkAsync(client, origin, bearer, multiId, 1024 * 1024, multi,
+                1024 * 1024, 1024 * 1024, token);
+            Require(retriedChunk.Status == HttpStatusCode.OK && Field(retriedChunk.Body, "committedOffset") == "2097152",
+                "retry after metadata failure");
+        }
+
+        var dataPart = Path.Combine(root, "uploads", multiId, "data.part");
+        await using (var tail = new FileStream(dataPart, FileMode.Append, FileAccess.Write, FileShare.None))
+        {
+            await tail.WriteAsync(new byte[300], token);
+        }
+
+        Require(new FileInfo(dataPart).Length == 2 * 1024 * 1024 + 300, "uncommitted tail present");
+
+        await using (var host = ProbeHost.Build(IPAddress.Loopback, 0, certificate, null, bearer, root))
+        {
+            await host.StartAsync(token);
+            var restarted = new Uri(host.Urls.Single());
+
+            var recovered = await SendAsync(client, Authorized(HttpMethod.Get,
+                new Uri(restarted, $"/v1/uploads/{multiId}"), bearer), token);
+            Require(recovered.Status == HttpStatusCode.OK && Field(recovered.Body, "state") == "receiving" &&
+                Field(recovered.Body, "committedOffset") == "2097152", "restart status recovery");
+            Require(new FileInfo(dataPart).Length == 2 * 1024 * 1024, "restart truncates uncommitted tail");
+            var idempotentAfterRestart = await CreateAsync(client, restarted, bearer, multiRequestId, multiName,
+                multi.Length, multiSha, token);
+            Require(idempotentAfterRestart.Status == HttpStatusCode.OK &&
+                Field(idempotentAfterRestart.Body, "uploadId") == multiId &&
+                Field(idempotentAfterRestart.Body, "committedOffset") == "2097152",
+                "idempotent create after restart");
+
+            var offset = 2 * 1024 * 1024;
+            while (offset < multi.Length)
+            {
+                var length = Math.Min(1024 * 1024, multi.Length - offset);
+                var chunk = await PutChunkAsync(client, restarted, bearer, multiId, offset, multi, offset, length, token);
+                Require(chunk.Status == HttpStatusCode.OK &&
+                    Field(chunk.Body, "committedOffset") == (offset + length).ToString(),
+                    $"upload chunk at {offset}");
+                offset += length;
+            }
+
+            var completed = await SendAsync(client, Authorized(HttpMethod.Post,
+                new Uri(restarted, $"/v1/uploads/{multiId}/complete"), bearer), token);
+            Require(completed.Status == HttpStatusCode.OK && Field(completed.Body, "state") == "completed" &&
+                Field(completed.Body, "fileName") == multiName, "upload completion");
+            Require(File.ReadAllBytes(Path.Combine(root, "inbox", multiName)).AsSpan().SequenceEqual(multi),
+                "upload final content");
+
+            var single = new byte[1000];
+            new Random(7).NextBytes(single);
+            var singleCreated = await CreateAsync(client, restarted, bearer, RequestId(), "single.bin", single.Length,
+                Sha256(single), token);
+            var singleId = Field(singleCreated.Body, "uploadId")!;
+            var singleChunk = await PutChunkAsync(client, restarted, bearer, singleId, 0, single, 0, single.Length, token);
+            Require(singleChunk.Status == HttpStatusCode.OK, "upload single chunk");
+            var singleDone = await SendAsync(client, Authorized(HttpMethod.Post,
+                new Uri(restarted, $"/v1/uploads/{singleId}/complete"), bearer), token);
+            Require(singleDone.Status == HttpStatusCode.OK && Field(singleDone.Body, "state") == "completed",
+                "upload single chunk completion");
+
+            var emptyCreated = await CreateAsync(client, restarted, bearer, RequestId(), "empty.bin", 0,
+                Sha256([]), token);
+            var emptyId = Field(emptyCreated.Body, "uploadId")!;
+            var emptyDone = await SendAsync(client, Authorized(HttpMethod.Post,
+                new Uri(restarted, $"/v1/uploads/{emptyId}/complete"), bearer), token);
+            Require(emptyDone.Status == HttpStatusCode.OK && Field(emptyDone.Body, "committedOffset") == "0" &&
+                new FileInfo(Path.Combine(root, "inbox", "empty.bin")).Length == 0,
+                "zero-byte upload completion");
+
+            var duplicateNameData = new byte[] { 2, 4, 6 };
+            var duplicateNameCreated = await CreateAsync(client, restarted, bearer, RequestId(), multiName,
+                duplicateNameData.Length, Sha256(duplicateNameData), token);
+            var duplicateNameId = Field(duplicateNameCreated.Body, "uploadId")!;
+            await PutChunkAsync(client, restarted, bearer, duplicateNameId, 0, duplicateNameData, 0,
+                duplicateNameData.Length, token);
+            var duplicateNameDone = await SendAsync(client, Authorized(HttpMethod.Post,
+                new Uri(restarted, $"/v1/uploads/{duplicateNameId}/complete"), bearer), token);
+            Require(duplicateNameDone.Status == HttpStatusCode.OK && Field(duplicateNameDone.Body, "fileName") == "multi (1).bin" &&
+                File.ReadAllBytes(Path.Combine(root, "inbox", "multi (1).bin")).AsSpan().SequenceEqual(duplicateNameData),
+                "duplicate filename is preserved with a unique destination");
+
+            var cancelCreated = await CreateAsync(client, restarted, bearer, RequestId(), "cancel.bin", 10,
+                Sha256(new byte[10]), token);
+            var cancelId = Field(cancelCreated.Body, "uploadId")!;
+            var cancelled = await SendAsync(client, Authorized(HttpMethod.Delete,
+                new Uri(restarted, $"/v1/uploads/{cancelId}"), bearer), token);
+            Require(cancelled.Status == HttpStatusCode.OK && Field(cancelled.Body, "state") == "cancelled",
+                "upload cancel");
+            Require(!File.Exists(Path.Combine(root, "uploads", cancelId, "data.part")),
+                "upload cancel removes partial data");
+            var cancelAgain = await SendAsync(client, Authorized(HttpMethod.Delete,
+                new Uri(restarted, $"/v1/uploads/{cancelId}"), bearer), token);
+            Require(cancelAgain.Status == HttpStatusCode.OK && Field(cancelAgain.Body, "state") == "cancelled",
+                "upload cancel idempotent");
+            var cancelCompleted = await SendAsync(client, Authorized(HttpMethod.Delete,
+                new Uri(restarted, $"/v1/uploads/{multiId}"), bearer), token);
+            Require(cancelCompleted.Status == HttpStatusCode.Conflict && Code(cancelCompleted.Body) == "upload_completed",
+                "upload cancel completed rejected");
+
+            var good = new byte[500];
+            var bad = new byte[500];
+            new Random(9).NextBytes(good);
+            new Random(10).NextBytes(bad);
+            var integrityCreated = await CreateAsync(client, restarted, bearer, RequestId(), "integrity.bin", good.Length,
+                Sha256(good), token);
+            var integrityId = Field(integrityCreated.Body, "uploadId")!;
+            await PutChunkAsync(client, restarted, bearer, integrityId, 0, bad, 0, bad.Length, token);
+            var integrity = await SendAsync(client, Authorized(HttpMethod.Post,
+                new Uri(restarted, $"/v1/uploads/{integrityId}/complete"), bearer), token);
+            Require(integrity.Status == HttpStatusCode.UnprocessableEntity &&
+                Code(integrity.Body) == "integrity_check_failed", "upload integrity mismatch");
+            var failed = await SendAsync(client, Authorized(HttpMethod.Get,
+                new Uri(restarted, $"/v1/uploads/{integrityId}"), bearer), token);
+            Require(Field(failed.Body, "state") == "failed", "upload integrity marks failed");
+            Require(!File.Exists(Path.Combine(root, "uploads", integrityId, "data.part")),
+                "integrity failure removes untrusted data");
+        }
+
+        await using (var recoveredHost = ProbeHost.Build(IPAddress.Loopback, 0, certificate, null, bearer, root))
+        {
+            await recoveredHost.StartAsync(token);
+            var recoveredOrigin = new Uri(recoveredHost.Urls.Single());
+            var completedAgain = await SendAsync(client, Authorized(HttpMethod.Get,
+                new Uri(recoveredOrigin, $"/v1/uploads/{multiId}"), bearer), token);
+            Require(completedAgain.Status == HttpStatusCode.OK &&
+                Field(completedAgain.Body, "state") == "completed" &&
+                Field(completedAgain.Body, "fileName") == multiName,
+                "completed upload survives restart");
+        }
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(root, true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+static async Task RequireRejectedAsync(HttpClient client, Uri origin, string bearer, string fileName, long size,
+    string sha256, CancellationToken token)
+{
+    var invalid = await SendAsync(client, Authorized(HttpMethod.Post, new Uri(origin, "/v1/uploads"), bearer,
+        JsonBody(new { requestId = RequestId(), fileName, size, sha256 })), token);
+    Require(invalid.Status == HttpStatusCode.BadRequest &&
+        Code(invalid.Body) is "invalid_filename" or "invalid_size" or "invalid_sha256", "upload invalid metadata");
+}
+
+static Task<(HttpStatusCode Status, string Body)> CreateAsync(HttpClient client, Uri origin, string bearer,
+    string requestId, string fileName, long size, string sha256, CancellationToken token) =>
+    SendAsync(client, Authorized(HttpMethod.Post, new Uri(origin, "/v1/uploads"), bearer,
+        JsonBody(new { requestId, fileName, size, sha256 })), token);
+
+static Task<(HttpStatusCode Status, string Body)> PutChunkAsync(HttpClient client, Uri origin, string bearer,
+    string uploadId, long offset, byte[] data, int start, int length, CancellationToken token)
+{
+    var content = new ByteArrayContent(data, start, length);
+    content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+    return SendAsync(client, Authorized(HttpMethod.Put,
+        new Uri(origin, $"/v1/uploads/{uploadId}/chunks/{offset}"), bearer, content), token);
+}
+
+static HttpRequestMessage Authorized(HttpMethod method, Uri uri, string bearer, HttpContent? content = null)
+{
+    var request = new HttpRequestMessage(method, uri);
+    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
+    if (content is not null)
+    {
+        request.Content = content;
+    }
+
+    return request;
+}
+
+static StringContent JsonBody(object value) =>
+    new(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+
+static async Task<(HttpStatusCode Status, string Body)> SendAsync(HttpClient client, HttpRequestMessage request,
+    CancellationToken token)
+{
+    using (request)
+    using (var response = await client.SendAsync(request, token))
+    {
+        return (response.StatusCode, await response.Content.ReadAsStringAsync(token));
+    }
+}
+
+static string Sha256(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+static string RequestId() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))
+    .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+static string? Field(string json, string name)
+{
+    using var document = JsonDocument.Parse(json);
+    return document.RootElement.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null
+        ? value.ValueKind == JsonValueKind.Number ? value.GetRawText() : value.GetString()
+        : null;
+}
+
+static string? Code(string json) => Field(json, "code");

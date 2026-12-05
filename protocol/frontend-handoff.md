@@ -6,6 +6,8 @@
 
 当前 M0 调用 `ProbeIdentity.Create(address)` 生成诊断用 CA 和服务器证书，再以 `ProbeHost.Build(address, port, identity.ServerCertificate)` 创建 Kestrel 宿主。由宿主持有诊断身份至关闭，按顺序调用 `StartAsync`、`StopAsync`，随后异步释放宿主并释放诊断身份。诊断仅用于开发。正式配对、设备能力和收件箱会由后端提供类型化 API。
 
+Windows 可恢复上传接收端的当前 M1 契约见 [resumable-upload.md](resumable-upload.md)。上传路由仅在创建宿主时同时配置 bearer token 和存储根目录后挂载，现有 M0 调用保持关闭。配对凭证接入、设备间验收和产品收件箱仍待完成。
+
 Windows 诊断宿主可用 `ProbeHost.Build(address, port, identity.ServerCertificate, onControlProbeReceived)` 接收合成消息回执。收到完整文本并与 [control-probe.txt](fixtures/control-probe.txt) 正文精确匹配时，宿主在回显前调用一次 `Action`。从回调更新 WinUI 时，使用 `DispatcherQueue` 切回界面线程。控制台探针会输出 `Received HongChuang-Link M0 WSS probe`。
 
 [HongChuangLink.Media](../windows/HongChuangLink.Media/) 提供 Windows M0 的 `MediaFoundationH264.Decode`。输入为一段有限的 Annex B access unit 序列，输出为含宽高和紧密排布 NV12 像素的托管帧。当前用合成样本验证系统解码器，实时帧订阅、流切换和停止清屏将在投屏阶段接入。
