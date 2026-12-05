@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Graphics;
 using Windows.System;
 
@@ -17,11 +19,34 @@ public sealed partial class ScreenShareWindow : Window
     public ScreenShareWindow(string deviceName = "Mate 60 Pro（演示机）", Action<string>? onStopCommand = null)
     {
         InitializeComponent();
+        ApplyBrandIcons();
         _onStopCommand = onStopCommand;
         DeviceTitleText.Text = deviceName;
         AppWindow.Resize(new SizeInt32(860, 680));
         Closed += OnWindowClosed;
         ApplyState("connecting", null);
+    }
+
+    private void ApplyBrandIcons()
+    {
+        try
+        {
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app_icon.ico");
+            if (File.Exists(icoPath))
+            {
+                AppWindow.SetIcon(icoPath);
+            }
+
+            var pngPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app_icon.png");
+            if (File.Exists(pngPath))
+            {
+                BrandLogoImage.Source = new BitmapImage(new Uri(pngPath));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or ArgumentException)
+        {
+            // Keep screen-share window startup resilient if local icon assets are unavailable or locked.
+        }
     }
 
     public void ApplyState(string state, string? customReason)

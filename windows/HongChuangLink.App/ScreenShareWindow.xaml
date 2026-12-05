@@ -24,6 +24,12 @@
             </Grid.ColumnDefinitions>
 
             <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Image x:Name="BrandLogoImage"
+                       Width="22"
+                       Height="22"
+                       Stretch="Uniform"
+                       VerticalAlignment="Center"
+                       AutomationProperties.Name="鸿窗互联应用图标" />
                 <TextBlock Text="手机投屏" FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" />
                 <Border Background="#2A374E" CornerRadius="4" Padding="8,2">
                     <TextBlock x:Name="StateBadgeText" Text="等待首帧" FontSize="12" Foreground="#90CAF9" />

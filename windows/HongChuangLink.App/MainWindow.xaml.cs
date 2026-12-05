@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Windows.System;
@@ -31,6 +32,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        ApplyBrandIcons();
         AppWindow.Resize(new SizeInt32(1160, 820));
 
         var candidates = DiagnosticsHostService.GetCandidateIpv4Addresses();
@@ -47,6 +49,28 @@ public sealed partial class MainWindow : Window
         Closed += OnMainWindowClosed;
         ScenarioComboBox.SelectedIndex = 0;
         MainNavView.SelectedItem = NavDevicesItem;
+    }
+
+    private void ApplyBrandIcons()
+    {
+        try
+        {
+            var icoPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app_icon.ico");
+            if (File.Exists(icoPath))
+            {
+                AppWindow.SetIcon(icoPath);
+            }
+
+            var pngPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app_icon.png");
+            if (File.Exists(pngPath))
+            {
+                BrandLogoImage.Source = new BitmapImage(new Uri(pngPath));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException or ArgumentException)
+        {
+            // Keep window startup resilient if local icon assets are unavailable or locked.
+        }
     }
 
     public void SelectNavSection(string tag)
