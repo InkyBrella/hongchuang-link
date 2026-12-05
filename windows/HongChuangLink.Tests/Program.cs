@@ -110,7 +110,7 @@ await RunUploadTestsAsync(trusted, identity.ServerCertificate, token);
 Console.WriteLine("PASS: Resumable upload authentication, validation, chunks, idempotency, conflicts, restart recovery, integrity, completion, and cancellation.");
 
 await RunPairingTestsAsync(token);
-Console.WriteLine("PASS: Session pairing, invitation expiry and replay rejection, authenticated upload, and inbox contents.");
+Console.WriteLine("PASS: Session pairing, invitation expiry and replay rejection, authenticated upload, reverse offers, chunk downloads, and inbox contents.");
 
 if (OperatingSystem.IsWindows())
 {
@@ -191,12 +191,19 @@ static async Task RunPairingTestsAsync(CancellationToken token)
     {
         var clock = new PairingTestClock();
         var pairing = new PairingSession(clock);
+        var shareStore = new ShareStore();
         using var identity = ProbeIdentity.CreateForPairing(IPAddress.Loopback);
-        await using var app = ProbeHost.BuildForPairing(IPAddress.Loopback, 0, identity.ServerCertificate, pairing, root);
+        await using var app = ProbeHost.BuildForPairing(IPAddress.Loopback, 0, identity.ServerCertificate, pairing,
+            root, shareStore);
         await app.StartAsync(token);
         var origin = new Uri(app.Urls.Single());
         var pairUri = new Uri(origin, "/v1/pair");
         using var client = new HttpClient(CreateHandler(identity.Authority));
+
+        var anonymousOffers = await SendAsync(client,
+            new HttpRequestMessage(HttpMethod.Get, new Uri(origin, "/v1/offers")), token);
+        Require(anonymousOffers.Status == HttpStatusCode.Unauthorized && Code(anonymousOffers.Body) == "unauthorized",
+            "offers require the paired device credential");
 
         string Issue()
         {
@@ -246,6 +253,187 @@ static async Task RunPairingTestsAsync(CancellationToken token)
         });
         Require(savedAsset.Length <= 1024, "QR trust and credential fit HarmonyOS Asset");
 
+        var emptyOffers = await SendAsync(client, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), credential), token);
+        using (var emptyDocument = JsonDocument.Parse(emptyOffers.Body))
+        {
+            Require(emptyOffers.Status == HttpStatusCode.OK &&
+                emptyDocument.RootElement.GetProperty("offers").GetArrayLength() == 0,
+                "paired offer list is empty before a share is published");
+        }
+        var missingOffer = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, "/v1/offers/AAAAAAAAAAAAAAAAAAAAAA"), credential), token);
+        Require(missingOffer.Status == HttpStatusCode.NotFound && Code(missingOffer.Body) == "offer_not_found",
+            "unknown offer returns not found");
+
+        var sourcePath = Path.Combine(root, "reverse-transfer.bin");
+        var sourceBytes = new byte[ShareStore.ChunkSize + 37];
+        new Random(2026).NextBytes(sourceBytes);
+        await File.WriteAllBytesAsync(sourcePath, sourceBytes, token);
+        var published = await shareStore.PublishAsync(sourcePath, token);
+        Require(published.State == "active" && published.FileName == Path.GetFileName(sourcePath) &&
+            published.Size == sourceBytes.Length && published.Sha256 == Sha256(sourceBytes) &&
+            published.ChunkSize == ShareStore.ChunkSize, "selected file is published with its verified metadata");
+        var firstOfferId = published.OfferId!;
+
+        using (var offersCache = await client.SendAsync(Authorized(HttpMethod.Get,
+            new Uri(origin, "/v1/offers"), credential), token))
+        {
+            Require(offersCache.StatusCode == HttpStatusCode.OK && offersCache.Headers.CacheControl?.NoStore == true,
+                "offer list disables caching");
+        }
+        using (var detailsCache = await client.SendAsync(Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}"), credential), token))
+        {
+            Require(detailsCache.StatusCode == HttpStatusCode.OK && detailsCache.Headers.CacheControl?.NoStore == true,
+                "offer details disable caching");
+        }
+        using (var chunkCache = await client.SendAsync(Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/0"), credential), token))
+        {
+            Require(chunkCache.StatusCode == HttpStatusCode.OK && chunkCache.Headers.CacheControl?.NoStore == true,
+                "offer chunk disables caching");
+        }
+
+        try
+        {
+            await shareStore.PublishAsync(Path.Combine(root, "missing-source.bin"), token);
+            throw new InvalidOperationException("Failed: missing publish path is rejected");
+        }
+        catch (ShareException error) when (error.StatusCode == 400 && error.Code == "invalid_file")
+        {
+        }
+        Require(shareStore.GetStatus() is { State: "active" } status && status.OfferId == firstOfferId,
+            "rejected publish keeps the original offer active");
+
+        var listedOffers = await SendAsync(client, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), credential), token);
+        using (var document = JsonDocument.Parse(listedOffers.Body))
+        {
+            var offers = document.RootElement.GetProperty("offers");
+            Require(listedOffers.Status == HttpStatusCode.OK && offers.GetArrayLength() == 1 &&
+                offers[0].GetProperty("offerId").GetString() == firstOfferId &&
+                offers[0].GetProperty("sha256").GetString() == Sha256(sourceBytes) &&
+                !listedOffers.Body.Contains(sourcePath, StringComparison.OrdinalIgnoreCase),
+                "offer list contains only public metadata and no local path");
+        }
+
+        var unauthorizedOffer = await SendAsync(client,
+            new HttpRequestMessage(HttpMethod.Get, new Uri(origin, $"/v1/offers/{firstOfferId}")), token);
+        Require(unauthorizedOffer.Status == HttpStatusCode.Unauthorized && Code(unauthorizedOffer.Body) == "unauthorized",
+            "offer metadata rejects an unpaired request");
+        var wrongCredentialOffer = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}"), credential + "x"), token);
+        Require(wrongCredentialOffer.Status == HttpStatusCode.Unauthorized &&
+            Code(wrongCredentialOffer.Body) == "unauthorized", "offer route rejects an incorrect bearer credential");
+        var offerDetails = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}"), credential), token);
+        using (var detailsDocument = JsonDocument.Parse(offerDetails.Body))
+        {
+            var details = detailsDocument.RootElement;
+            Require(offerDetails.Status == HttpStatusCode.OK &&
+                details.GetProperty("offerId").GetString() == firstOfferId &&
+                details.GetProperty("fileName").GetString() == Path.GetFileName(sourcePath) &&
+                details.GetProperty("size").GetInt64() == sourceBytes.Length &&
+                details.GetProperty("sha256").GetString() == Sha256(sourceBytes) &&
+                details.GetProperty("chunkSize").GetInt32() == ShareStore.ChunkSize &&
+                !offerDetails.Body.Contains(sourcePath, StringComparison.OrdinalIgnoreCase),
+                "paired device reads complete offer metadata without the local path");
+        }
+
+        using (var blockResponse = await client.SendAsync(Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/0"), credential), token))
+        {
+            var blockBytes = await blockResponse.Content.ReadAsByteArrayAsync(token);
+            Require(blockResponse.StatusCode == HttpStatusCode.OK &&
+                blockBytes.AsSpan().SequenceEqual(sourceBytes.AsSpan(0, ShareStore.ChunkSize)),
+                "first share block matches the selected file");
+        }
+        using (var lastBlockResponse = await client.SendAsync(Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/{ShareStore.ChunkSize}"), credential), token))
+        {
+            var lastBlockBytes = await lastBlockResponse.Content.ReadAsByteArrayAsync(token);
+            Require(lastBlockResponse.StatusCode == HttpStatusCode.OK &&
+                lastBlockBytes.AsSpan().SequenceEqual(sourceBytes.AsSpan(ShareStore.ChunkSize)),
+                "final share block matches the selected file");
+        }
+
+        var unaligned = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/1"), credential), token);
+        var negativeOffset = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/-1"), credential), token);
+        var pastEnd = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/{sourceBytes.Length}"), credential), token);
+        var malformedOffset = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/nope"), credential), token);
+        Require(unaligned.Status == HttpStatusCode.RequestedRangeNotSatisfiable && Code(unaligned.Body) == "invalid_offset" &&
+            negativeOffset.Status == HttpStatusCode.BadRequest && Code(negativeOffset.Body) == "invalid_offset" &&
+            pastEnd.Status == HttpStatusCode.RequestedRangeNotSatisfiable && Code(pastEnd.Body) == "invalid_offset" &&
+            malformedOffset.Status == HttpStatusCode.BadRequest && Code(malformedOffset.Body) == "invalid_offset",
+            "share chunks reject unaligned, out-of-range, and malformed offsets");
+
+        var replacementPath = Path.Combine(root, "replacement.txt");
+        var replacementBytes = "replacement share"u8.ToArray();
+        await File.WriteAllBytesAsync(replacementPath, replacementBytes, token);
+        var replacement = await shareStore.PublishAsync(replacementPath, token);
+        var retiredByReplacement = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}"), credential), token);
+        Require(replacement.OfferId != firstOfferId && retiredByReplacement.Status == HttpStatusCode.Gone &&
+            Code(retiredByReplacement.Body) == "offer_gone", "replacement retires the previous offer");
+        var retiredChunkByReplacement = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{firstOfferId}/chunks/0"), credential), token);
+        Require(retiredChunkByReplacement.Status == HttpStatusCode.Gone &&
+            Code(retiredChunkByReplacement.Body) == "offer_gone", "replacement retires previous offer chunks");
+
+        var cancelStatus = await shareStore.CancelAsync(token);
+        var retiredByCancel = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{replacement.OfferId}"), credential), token);
+        var retiredChunkByCancel = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{replacement.OfferId}/chunks/0"), credential), token);
+        Require(cancelStatus.State == "none" && retiredByCancel.Status == HttpStatusCode.Gone &&
+            Code(retiredByCancel.Body) == "offer_gone" && retiredChunkByCancel.Status == HttpStatusCode.Gone &&
+            Code(retiredChunkByCancel.Body) == "offer_gone" && shareStore.GetStatus().State == "none",
+            "cancel clears status and retires the active offer chunks");
+        var offersAfterCancel = await SendAsync(client, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), credential), token);
+        using (var afterCancelDocument = JsonDocument.Parse(offersAfterCancel.Body))
+        {
+            Require(offersAfterCancel.Status == HttpStatusCode.OK &&
+                afterCancelDocument.RootElement.GetProperty("offers").GetArrayLength() == 0,
+                "cancel returns an empty offer list");
+        }
+        await shareStore.CancelAsync(token);
+
+        var invalidatedPath = Path.Combine(root, "invalidated.txt");
+        await File.WriteAllBytesAsync(invalidatedPath, "source invalidation"u8.ToArray(), token);
+        var invalidated = await shareStore.PublishAsync(invalidatedPath, token);
+        File.Delete(invalidatedPath);
+        var invalidatedResponse = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{invalidated.OfferId}"), credential), token);
+        Require(invalidatedResponse.Status == HttpStatusCode.Gone && Code(invalidatedResponse.Body) == "offer_gone" &&
+            !invalidatedResponse.Body.Contains(invalidatedPath, StringComparison.OrdinalIgnoreCase) &&
+            shareStore.GetStatus().State == "none", "source invalidation retires the offer without exposing the local path");
+
+        var mutatedPath = Path.Combine(root, "mutated.txt");
+        var mutatedBytes = "source content mutation"u8.ToArray();
+        await File.WriteAllBytesAsync(mutatedPath, mutatedBytes, token);
+        var mutated = await shareStore.PublishAsync(mutatedPath, token);
+        var recordedLastWriteUtc = File.GetLastWriteTimeUtc(mutatedPath);
+        var recordedLength = new FileInfo(mutatedPath).Length;
+        var mutatedReplacementBytes = new byte[mutatedBytes.Length];
+        Array.Fill(mutatedReplacementBytes, (byte)'X');
+        await File.WriteAllBytesAsync(mutatedPath, mutatedReplacementBytes, token);
+        File.SetLastWriteTimeUtc(mutatedPath, recordedLastWriteUtc);
+        Require(new FileInfo(mutatedPath).Length == recordedLength, "mutated source keeps its recorded length");
+        var mutatedChunk = await SendAsync(client, Authorized(HttpMethod.Get,
+            new Uri(origin, $"/v1/offers/{mutated.OfferId}/chunks/0"), credential), token);
+        Require(mutatedChunk.Status == HttpStatusCode.Gone && Code(mutatedChunk.Body) == "offer_gone",
+            "source content mutation retires the offer on chunk request");
+        var offersAfterMutation = await SendAsync(client, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), credential), token);
+        using (var afterMutationDocument = JsonDocument.Parse(offersAfterMutation.Body))
+        {
+            Require(offersAfterMutation.Status == HttpStatusCode.OK &&
+                afterMutationDocument.RootElement.GetProperty("offers").GetArrayLength() == 0,
+                "source content mutation leaves an empty offer list");
+        }
+
         var bytes = "HongChuang-Link integration fixture"u8.ToArray();
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         const string fileName = "pairing-integration.txt";
@@ -262,7 +450,22 @@ static async Task RunPairingTestsAsync(CancellationToken token)
         Require(Field(complete.Body, "state") == "completed", "paired completion");
         var inbox = Directory.GetFiles(Path.Combine(root, "inbox"));
         Require(inbox.Length == 1 && File.ReadAllBytes(inbox[0]).SequenceEqual(bytes), "verified file in shared inbox");
+
+        var shutdownPath = Path.Combine(root, "shutdown-share.txt");
+        await File.WriteAllBytesAsync(shutdownPath, "host shutdown share"u8.ToArray(), token);
+        var shutdownShare = await shareStore.PublishAsync(shutdownPath, token);
+        Require(shutdownShare.State == "active", "active share is published before host shutdown");
+
         await app.StopAsync(token);
+        Require(shareStore.GetStatus().State == "none", "host stop invalidates its active share");
+        try
+        {
+            shareStore.GetOffer(shutdownShare.OfferId);
+            throw new InvalidOperationException("Failed: host shutdown retires the active offer");
+        }
+        catch (ShareException error) when (error.StatusCode == 410 && error.Code == "offer_gone")
+        {
+        }
     }
     finally
     {
