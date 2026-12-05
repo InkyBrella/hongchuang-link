@@ -25,6 +25,7 @@
 - [x] Windows → HarmonyOS 单文件反向传输后端：已配对宿主提供当前一个文件的 offer 发现、详情和 1 MiB 分块下载；校验配对 bearer、源分块摘要、SHA-256 元数据，取消、替换、源文件失效和停止宿主后撤销旧 offer。`D:\dotnet\dotnet.exe` Windows Release 全解方案构建 0 警告/错误，全量集成测试覆盖新路由并回归配对、HarmonyOS 上传和 H.264 解码。
 - [x] 2026-12-05，nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）通过直接 WLAN 完成真实配对和 Windows → HarmonyOS 反向传输。客户端下载 1,048,713 字节测试文件，UI 显示 SHA-256 校验通过；保存至 Download 后通过 HDC `stat` 和 `sha256sum` 复核，文件大小与 Windows 源文件相同，SHA-256 为 `2da6a10998237f60868ff8b625ad85f72bc80d84211f0bb8f1722133511cf5bc`。
 - [x] 2026-12-05，API 24 `emulator` 模拟器通过独立调试 HAP 连接 Windows `100.68.6.81:8444` 临时宿主，完成 HTTPS 配对、offer 发现、两块下载和 SHA-256 校验。1,048,713 字节文件在 HAP 日志和 HDC 回拉文件中均核对为 `2da6a10998237f60868ff8b625ad85f72bc80d84211f0bb8f1722133511cf5bc`。临时宿主、测试 HAP、邀请、凭证和文件均未进入 Git，测试结束已清理设备数据。
+- [x] 接通双端产品界面的 Windows → HarmonyOS 单文件分享与下载入口：WinUI 主窗口提供文件选择、确认发布、状态展示与取消分享并对接 DiagnosticsHostService；HarmonyOS 在设备页、传输页与配对互传页接入「接收电脑分享」页面并复用 DownloadPanel 展示文件名、大小、进度与校验保存。Windows Release 构建 0 警告/错误且全量集成测试通过；API 24 模拟器实测首页与接收分享页走查通过。
 - [ ] API 24 模拟器正式客户端的扫码、设备授权和手机上传兼容性待复测。
 - [ ] WinUI 页面触发的反向传输、跨宿主重启恢复配对、显式撤销、产品控制连接和双向 1 GiB 故障恢复仍待 M1 验收。当前停止接收后需要重新扫码。
 

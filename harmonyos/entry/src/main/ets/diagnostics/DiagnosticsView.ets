@@ -236,7 +236,7 @@ export struct DiagnosticsView {
   build() {
     Scroll() {
       Column({ space: 20 }) {
-        Text(this.pairingOnly ? '配对并发送文件' : '连接 Windows')
+        Text(this.pairingOnly ? '配对与文件互传' : '连接 Windows')
           .fontSize(28)
           .fontWeight(FontWeight.Bold)
         if (!this.pairingOnly) {
@@ -278,10 +278,36 @@ export struct DiagnosticsView {
         if (this.savedPairing !== undefined) {
           Text(`已配对 Windows ${this.savedPairing.address}:${this.savedPairing.port}`)
             .id('pairing-saved')
+            .fontWeight(FontWeight.Medium)
           Text(`设备 ID ${this.savedPairing.deviceId}`)
             .fontSize(14)
-          UploadPanel({ deviceId: this.savedPairing.deviceId, pairingBusy: this.isPairing || this.isDownloading,
-            working: $isUploading })
+            .fontColor('#465367')
+          Column({ space: 10 }) {
+            Text('发送文件到电脑（鸿蒙 → Windows）')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+            UploadPanel({ deviceId: this.savedPairing.deviceId, pairingBusy: this.isPairing || this.isDownloading,
+              working: $isUploading })
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(12)
+          .backgroundColor('#FFFFFF')
+          .alignItems(HorizontalAlign.Start)
+
+          Column({ space: 10 }) {
+            Text('接收电脑分享（Windows → 鸿蒙）')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+            DownloadPanel({ deviceId: this.savedPairing.deviceId, blocked: this.isPairing || this.isUploading,
+              working: $isDownloading })
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(12)
+          .backgroundColor('#FFFFFF')
+          .alignItems(HorizontalAlign.Start)
+
           if (!this.pairingOnly) {
             Button('使用已保存连接')
               .enabled(!this.isChecking && !this.isPairing && !this.isScanning)
@@ -291,8 +317,6 @@ export struct DiagnosticsView {
                   this.fillConnection(saved);
                 }
               })
-            DownloadPanel({ deviceId: this.savedPairing.deviceId, blocked: this.isPairing || this.isUploading,
-              working: $isDownloading })
           }
         }
         if (!this.pairingOnly) {
