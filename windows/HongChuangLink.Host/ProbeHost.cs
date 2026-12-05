@@ -8,6 +8,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -29,6 +30,59 @@ public static class ProbeHost
     public static WebApplication Build(IPAddress address, int port, X509Certificate2 serverCertificate,
         Action? onControlProbeReceived, string? bearerToken, string? storageRoot)
     {
+        var app = BuildDiagnostics(address, port, serverCertificate, onControlProbeReceived);
+        if (!string.IsNullOrEmpty(bearerToken) && !string.IsNullOrEmpty(storageRoot))
+        {
+            var expected = SHA256.HashData(Encoding.UTF8.GetBytes(bearerToken));
+            EnableUploads(app, new UploadStore(storageRoot), supplied =>
+                CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(supplied)), expected));
+        }
+
+        return app;
+    }
+
+    public static WebApplication BuildForPairing(IPAddress address, int port, X509Certificate2 serverCertificate,
+        PairingSession pairing, string storageRoot)
+    {
+        var app = BuildDiagnostics(address, port, serverCertificate, null);
+        app.MapPost("/v1/pair", async (HttpContext context) =>
+        {
+            var bodyLimit = context.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (bodyLimit is { IsReadOnly: false })
+            {
+                bodyLimit.MaxRequestBodySize = 1024;
+            }
+
+            context.Response.Headers.CacheControl = "no-store";
+            PairRequest? request;
+            try
+            {
+                request = await JsonSerializer.DeserializeAsync<PairRequest>(
+                    context.Request.Body, UploadJson, context.RequestAborted);
+            }
+            catch (JsonException)
+            {
+                return Results.Json(new { code = "invalid_json" }, statusCode: 400);
+            }
+            catch (BadHttpRequestException error) when (error.StatusCode == 413)
+            {
+                return Results.StatusCode(413);
+            }
+
+            var result = pairing.Redeem(request?.Token);
+            return result is { } paired
+                ? Results.Json(new { paired.DeviceId, paired.Credential }, UploadJson, statusCode: 201)
+                : Results.Json(new { code = "invalid_invitation" }, statusCode: 403);
+        });
+        // Pairing is session-only. An old partial upload must not block a new device.
+        var sessionRoot = Path.Combine(storageRoot, "sessions", Guid.NewGuid().ToString("N"));
+        EnableUploads(app, new UploadStore(sessionRoot, Path.Combine(storageRoot, "inbox")), pairing.IsAuthorized);
+        return app;
+    }
+
+    private static WebApplication BuildDiagnostics(IPAddress address, int port, X509Certificate2 serverCertificate,
+        Action? onControlProbeReceived)
+    {
         if (address.AddressFamily != AddressFamily.InterNetwork ||
             address.GetAddressBytes()[0] is 0 or >= 224)
         {
@@ -45,21 +99,14 @@ public static class ProbeHost
         app.MapGet("/m0/control-probe", context =>
             EchoAsync(context, app.Lifetime.ApplicationStopping, onControlProbeReceived, app.Logger));
 
-        if (!string.IsNullOrEmpty(bearerToken) && !string.IsNullOrEmpty(storageRoot))
-        {
-            var store = new UploadStore(storageRoot);
-            var expected = SHA256.HashData(Encoding.UTF8.GetBytes(bearerToken));
-            app.Lifetime.ApplicationStopped.Register(store.Dispose);
-            MapUploadRoutes(app, store, expected);
-        }
-
         return app;
     }
 
-    private static void MapUploadRoutes(WebApplication app, UploadStore store, byte[] expectedToken)
+    private static void EnableUploads(WebApplication app, UploadStore store, Func<string, bool> authorize)
     {
+        app.Lifetime.ApplicationStopped.Register(store.Dispose);
         app.MapPost("/v1/uploads", context =>
-            HandleAsync(context, expectedToken, async () =>
+            HandleAsync(context, authorize, async () =>
             {
                 UploadCreateRequest? request;
                 try
@@ -83,7 +130,7 @@ public static class ProbeHost
             }));
 
         app.MapGet("/v1/uploads/{uploadId}", context =>
-            HandleAsync(context, expectedToken, async () =>
+            HandleAsync(context, authorize, async () =>
             {
                 var status = await store.GetAsync(context.Request.RouteValues["uploadId"] as string,
                     context.RequestAborted);
@@ -91,7 +138,7 @@ public static class ProbeHost
             }));
 
         app.MapPut("/v1/uploads/{uploadId}/chunks/{offset}", context =>
-            HandleAsync(context, expectedToken, async () =>
+            HandleAsync(context, authorize, async () =>
             {
                 var uploadId = context.Request.RouteValues["uploadId"] as string;
                 if (!long.TryParse(context.Request.RouteValues["offset"] as string,
@@ -107,7 +154,7 @@ public static class ProbeHost
             }));
 
         app.MapPost("/v1/uploads/{uploadId}/complete", context =>
-            HandleAsync(context, expectedToken, async () =>
+            HandleAsync(context, authorize, async () =>
             {
                 var status = await store.CompleteAsync(context.Request.RouteValues["uploadId"] as string,
                     context.RequestAborted);
@@ -115,7 +162,7 @@ public static class ProbeHost
             }));
 
         app.MapDelete("/v1/uploads/{uploadId}", context =>
-            HandleAsync(context, expectedToken, async () =>
+            HandleAsync(context, authorize, async () =>
             {
                 var status = await store.CancelAsync(context.Request.RouteValues["uploadId"] as string,
                     context.RequestAborted);
@@ -123,10 +170,10 @@ public static class ProbeHost
             }));
     }
 
-    private static async Task HandleAsync(HttpContext context, byte[] expectedToken,
+    private static async Task HandleAsync(HttpContext context, Func<string, bool> authorize,
         Func<Task<(int StatusCode, UploadStatus Status)>> handler)
     {
-        if (!IsAuthorized(context.Request.Headers.Authorization, expectedToken))
+        if (!IsAuthorized(context.Request.Headers.Authorization, authorize))
         {
             await WriteErrorAsync(context, StatusCodes.Status401Unauthorized, "unauthorized");
             return;
@@ -151,7 +198,7 @@ public static class ProbeHost
         }
     }
 
-    private static bool IsAuthorized(string? authorization, byte[] expectedToken)
+    private static bool IsAuthorized(string? authorization, Func<string, bool> authorize)
     {
         if (authorization is null || authorization.Length <= 7 ||
             !authorization.AsSpan(0, 7).Equals("Bearer ", StringComparison.OrdinalIgnoreCase))
@@ -159,8 +206,7 @@ public static class ProbeHost
             return false;
         }
 
-        var supplied = SHA256.HashData(Encoding.UTF8.GetBytes(authorization[7..]));
-        return CryptographicOperations.FixedTimeEquals(supplied, expectedToken);
+        return authorize(authorization[7..]);
     }
 
     private static Task WriteErrorAsync(HttpContext context, int statusCode, string code)
@@ -172,6 +218,7 @@ public static class ProbeHost
     private sealed record UploadCreateRequest(string? RequestId, string? FileName, long? Size, string? Sha256);
 
     private sealed record UploadError(string Code);
+    private sealed record PairRequest(string? Token);
 
     private static async Task EchoAsync(HttpContext context, CancellationToken stoppingToken,
         Action? onControlProbeReceived, ILogger logger)

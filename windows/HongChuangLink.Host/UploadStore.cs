@@ -45,7 +45,7 @@ public sealed class UploadStore : IDisposable
     private readonly Dictionary<string, string> _byRequestId = new(StringComparer.Ordinal);
     private bool _disposed;
 
-    public UploadStore(string root)
+    public UploadStore(string root, string? inbox = null)
     {
         if (string.IsNullOrWhiteSpace(root))
         {
@@ -54,7 +54,7 @@ public sealed class UploadStore : IDisposable
 
         _root = Path.GetFullPath(root);
         _uploads = Path.Combine(_root, "uploads");
-        _inbox = Path.Combine(_root, "inbox");
+        _inbox = inbox is null ? Path.Combine(_root, "inbox") : Path.GetFullPath(inbox);
         Directory.CreateDirectory(_uploads);
         Directory.CreateDirectory(_inbox);
         Recover();

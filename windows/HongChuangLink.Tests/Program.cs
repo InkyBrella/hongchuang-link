@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -28,6 +29,8 @@ using var trustedWrongAddress = new HttpClient(CreateHandler(mismatched.Authorit
 
 using var uploadsDisabled = await trusted.GetAsync(new Uri(origin, "/v1/uploads/AAAAAAAAAAAAAAAAAAAAAA"), token);
 Require(uploadsDisabled.StatusCode == HttpStatusCode.NotFound, "uploads disabled without configuration");
+using var pairingDisabled = await trusted.PostAsJsonAsync(new Uri(origin, "/v1/pair"), new { token = "unused" }, token);
+Require(pairingDisabled.StatusCode == HttpStatusCode.NotFound, "pairing disabled in diagnostics mode");
 
 using var health = JsonDocument.Parse(await trusted.GetStringAsync(new Uri(origin, "/v1/health"), token));
 Require(health.RootElement.GetProperty("status").GetString() == "ok" &&
@@ -106,6 +109,9 @@ Console.WriteLine("PASS: HTTPS health, WSS fragmented echo, control probe receip
 await RunUploadTestsAsync(trusted, identity.ServerCertificate, token);
 Console.WriteLine("PASS: Resumable upload authentication, validation, chunks, idempotency, conflicts, restart recovery, integrity, completion, and cancellation.");
 
+await RunPairingTestsAsync(token);
+Console.WriteLine("PASS: Session pairing, invitation expiry and replay rejection, authenticated upload, and inbox contents.");
+
 if (OperatingSystem.IsWindows())
 {
     H264DecoderTests.Run();
@@ -175,6 +181,92 @@ static void Require(bool condition, string test)
     if (!condition)
     {
         throw new InvalidOperationException($"Failed: {test}");
+    }
+}
+
+static async Task RunPairingTestsAsync(CancellationToken token)
+{
+    var root = Directory.CreateTempSubdirectory("hcl-pair-").FullName;
+    try
+    {
+        var clock = new PairingTestClock();
+        var pairing = new PairingSession(clock);
+        using var identity = ProbeIdentity.CreateForPairing(IPAddress.Loopback);
+        await using var app = ProbeHost.BuildForPairing(IPAddress.Loopback, 0, identity.ServerCertificate, pairing, root);
+        await app.StartAsync(token);
+        var origin = new Uri(app.Urls.Single());
+        var pairUri = new Uri(origin, "/v1/pair");
+        using var client = new HttpClient(CreateHandler(identity.Authority));
+
+        string Issue()
+        {
+            var json = pairing.Issue(origin.GetLeftPart(UriPartial.Authority),
+                identity.CaDerBase64, identity.ServerPublicKeyPin)!;
+            using var document = JsonDocument.Parse(json);
+            var payload = document.RootElement;
+            Require(payload.EnumerateObject().Count() == 5 && payload.GetProperty("version").GetInt32() == 1 &&
+                payload.GetProperty("baseUrl").GetString() == origin.GetLeftPart(UriPartial.Authority) &&
+                payload.GetProperty("caDer").GetString() == identity.CaDerBase64 &&
+                payload.GetProperty("spkiSha256").GetString() == identity.ServerPublicKeyPin, "QR payload schema");
+            return payload.GetProperty("token").GetString()!;
+        }
+
+        Task<(HttpStatusCode Status, string Body)> Redeem(string invitation) =>
+            SendAsync(client, new HttpRequestMessage(HttpMethod.Post, pairUri)
+            {
+                Content = JsonContent.Create(new { token = invitation })
+            }, token);
+
+        var expired = Issue();
+        clock.Advance(PairingSession.InvitationLifetime);
+        Require((await Redeem(expired)).Status == HttpStatusCode.Forbidden, "expired invitation");
+        var closed = Issue();
+        pairing.CloseInvitation();
+        Require((await Redeem(closed)).Status == HttpStatusCode.Forbidden, "dismissed invitation");
+        var replaced = Issue();
+        var current = Issue();
+        Require((await Redeem(replaced)).Status == HttpStatusCode.Forbidden, "refreshed invitation");
+        using var tooLarge = await client.PostAsJsonAsync(pairUri, new { token = new string('a', 1100) }, token);
+        Require(tooLarge.StatusCode == HttpStatusCode.RequestEntityTooLarge, "pair request body limit");
+
+        var outcomes = await Task.WhenAll(Redeem(current), Redeem(current));
+        Require(outcomes.Count(result => result.Status == HttpStatusCode.Created) == 1 &&
+            outcomes.Count(result => result.Status == HttpStatusCode.Forbidden) == 1 && pairing.IsPaired,
+            "invitation consumed once even with concurrent requests");
+        var success = outcomes.Single(result => result.Status == HttpStatusCode.Created).Body;
+        var deviceId = Field(success, "deviceId")!;
+        var credential = Field(success, "credential")!;
+        Require(deviceId.Length == 22 && "AQgw".Contains(deviceId[^1]) &&
+            credential.Length == 43 && "AEIMQUYcgkosw048".Contains(credential[^1]),
+            "canonical Base64URL identifiers for HarmonyOS parser");
+        var savedAsset = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            address = "223.255.255.255", port = "65535", caDer = identity.CaDerBase64,
+            pin = identity.ServerPublicKeyPin, deviceId, credential
+        });
+        Require(savedAsset.Length <= 1024, "QR trust and credential fit HarmonyOS Asset");
+
+        var bytes = "HongChuang-Link integration fixture"u8.ToArray();
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        const string fileName = "pairing-integration.txt";
+        const string requestId = "AAAAAAAAAAAAAAAAAAAAAA";
+        var rejected = await CreateAsync(client, origin, current, requestId, fileName, bytes.Length, hash, token);
+        Require(rejected.Status == HttpStatusCode.Unauthorized, "invitation is not an upload credential");
+        var created = await CreateAsync(client, origin, credential, requestId, fileName, bytes.Length, hash, token);
+        Require(created.Status == HttpStatusCode.Created, "paired create");
+        var uploadId = Field(created.Body, "uploadId")!;
+        var chunk = await PutChunkAsync(client, origin, credential, uploadId, 0, bytes, 0, bytes.Length, token);
+        Require(chunk.Status == HttpStatusCode.OK, "paired chunk");
+        var complete = await SendAsync(client, Authorized(HttpMethod.Post,
+            new Uri(origin, $"/v1/uploads/{uploadId}/complete"), credential), token);
+        Require(Field(complete.Body, "state") == "completed", "paired completion");
+        var inbox = Directory.GetFiles(Path.Combine(root, "inbox"));
+        Require(inbox.Length == 1 && File.ReadAllBytes(inbox[0]).SequenceEqual(bytes), "verified file in shared inbox");
+        await app.StopAsync(token);
+    }
+    finally
+    {
+        Directory.Delete(root, recursive: true);
     }
 }
 
@@ -481,3 +573,11 @@ static string? Field(string json, string name)
 }
 
 static string? Code(string json) => Field(json, "code");
+
+sealed class PairingTestClock : TimeProvider
+{
+    private long _timestamp;
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long GetTimestamp() => _timestamp;
+    public void Advance(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
+}

@@ -2,7 +2,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { loadStoredPairing, StoredPairing } from '../pairing/PairingAsset';
-import { pairedTransferRequest as uploadRequest } from '../pairing/PairingConnection';
+import { PairedResponse, pairedTransferRequest as uploadRequest } from '../pairing/PairingConnection';
 import { isUploadIdentifier, readUploadChunk, UploadDraft, validTransferChunkSize } from './UploadFile';
 
 const uploadsPath = '/v1/uploads';
@@ -27,7 +27,7 @@ async function uploadConnection(deviceId: string): Promise<StoredPairing> {
   return pairing;
 }
 
-function uploadErrorMessage(response: http.HttpResponse): string {
+function uploadErrorMessage(response: PairedResponse): string {
   let code: string | undefined;
   if (typeof response.result === 'string') {
     try {
@@ -47,7 +47,7 @@ function uploadErrorMessage(response: http.HttpResponse): string {
   }
 }
 
-function readUploadStatus(response: http.HttpResponse, draft: UploadDraft): UploadStatus {
+function readUploadStatus(response: PairedResponse, draft: UploadDraft): UploadStatus {
   if (response.responseCode !== http.ResponseCode.OK && response.responseCode !== http.ResponseCode.CREATED) {
     throw new Error(uploadErrorMessage(response));
   }
@@ -121,7 +121,7 @@ export async function sendUpload(draft: UploadDraft, progress: (committedOffset:
           hilog.info(0x0000, 'LanUpload', 'upload_chunk_attempt id=%{public}s offset=%{public}s bytes=%{public}d',
             draft.uploadId, offset.toString(), chunk.byteLength);
         }
-        let response: http.HttpResponse | undefined;
+        let response: PairedResponse | undefined;
         try {
           response = await uploadRequest(pairing, http.RequestMethod.PUT, `${path}/chunks/${offset}`, chunk);
         } catch (_) {

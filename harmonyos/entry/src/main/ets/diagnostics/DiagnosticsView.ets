@@ -15,6 +15,7 @@ interface HealthResponse {
 
 @Component
 export struct DiagnosticsView {
+  @Prop pairingOnly: boolean = false;
   @State private address: string = '';
   @State private port: string = '8080';
   @State private useHttps: boolean = false;
@@ -134,7 +135,7 @@ export struct DiagnosticsView {
       try {
         await savePairing(invitation, device);
       } catch (_) {
-        this.scanStatus = `手机未能保存配对，请在 Windows 撤销设备 ${device.deviceId} 后重新扫码。`;
+        this.scanStatus = '手机未能保存配对。请在 Windows 停止接收并重新生成配对码。';
         return;
       }
       this.savedPairing = {
@@ -235,12 +236,14 @@ export struct DiagnosticsView {
   build() {
     Scroll() {
       Column({ space: 20 }) {
-        Text('连接 Windows')
+        Text(this.pairingOnly ? '配对并发送文件' : '连接 Windows')
           .fontSize(28)
           .fontWeight(FontWeight.Bold)
-        Text('在同一测试 Wi-Fi 上启动 Windows 探针，然后扫描配对码或填写地址。')
-          .fontSize(16)
-          .fontColor('#465367')
+        if (!this.pairingOnly) {
+          Text('在同一测试 Wi-Fi 上启动 Windows 探针，然后扫描配对码或填写地址。')
+            .fontSize(16)
+            .fontColor('#465367')
+        }
         Button('扫描配对码')
           .id('pairing-scan')
           .width('100%')
@@ -257,10 +260,13 @@ export struct DiagnosticsView {
             .enabled(!this.isChecking && !this.isPairing && !this.isUploading && !this.isDownloading)
             .onClick(() => { this.confirmPairing(); })
           Row({ space: 12 }) {
-            Button('用于连接测试')
-              .enabled(!this.isChecking)
-              .onClick(() => { this.usePairingPreview(); })
+            if (!this.pairingOnly) {
+              Button('用于连接测试')
+                .enabled(!this.isChecking)
+                .onClick(() => { this.usePairingPreview(); })
+            }
             Button('取消')
+              .enabled(!this.isPairing)
               .onClick(() => { this.preview = undefined; })
           }
         }
@@ -274,19 +280,40 @@ export struct DiagnosticsView {
             .id('pairing-saved')
           Text(`设备 ID ${this.savedPairing.deviceId}`)
             .fontSize(14)
-          Button('使用已保存连接')
-            .enabled(!this.isChecking && !this.isPairing && !this.isScanning)
-            .onClick(() => {
-              const saved = this.savedPairing;
-              if (saved !== undefined) {
-                this.fillConnection(saved);
-              }
-            })
           UploadPanel({ deviceId: this.savedPairing.deviceId, pairingBusy: this.isPairing || this.isDownloading,
             working: $isUploading })
-          DownloadPanel({ deviceId: this.savedPairing.deviceId, blocked: this.isPairing || this.isUploading,
-            working: $isDownloading })
+          if (!this.pairingOnly) {
+            Button('使用已保存连接')
+              .enabled(!this.isChecking && !this.isPairing && !this.isScanning)
+              .onClick(() => {
+                const saved = this.savedPairing;
+                if (saved !== undefined) {
+                  this.fillConnection(saved);
+                }
+              })
+            DownloadPanel({ deviceId: this.savedPairing.deviceId, blocked: this.isPairing || this.isUploading,
+              working: $isDownloading })
+          }
         }
+        if (!this.pairingOnly) {
+          this.ProbeFields()
+        }
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 480 })
+      .padding(24)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height('100%')
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .backgroundColor($r('app.color.start_window_background'))
+  }
+
+  @Builder
+  ProbeFields() {
+      Column({ space: 20 }) {
         Column({ space: 8 }) {
           Text('Windows IPv4 地址')
           TextInput({ text: this.address, placeholder: '192.168.1.20' })
@@ -382,14 +409,6 @@ export struct DiagnosticsView {
         }
       }
       .width('100%')
-      .constraintSize({ maxWidth: 480 })
-      .padding(24)
       .alignItems(HorizontalAlign.Start)
-    }
-    .width('100%')
-    .height('100%')
-    .align(Alignment.Top)
-    .scrollBar(BarState.Off)
-    .backgroundColor($r('app.color.start_window_background'))
   }
 }

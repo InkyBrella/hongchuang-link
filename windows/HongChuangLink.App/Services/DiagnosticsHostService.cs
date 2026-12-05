@@ -22,6 +22,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     public string CaDerBase64 { get; private set; } = string.Empty;
     public string ServerPublicKeyPin { get; private set; } = string.Empty;
     public string StatusMessage { get; private set; } = "M0 诊断宿主未运行。可按需启动以供手机开发诊断页联调。";
+    public PairingSession? Pairing { get; private set; }
 
     public static IReadOnlyList<string> GetCandidateIpv4Addresses()
     {
@@ -58,7 +59,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         return list;
     }
 
-    public async Task<bool> StartAsync(string ipText, int port)
+    public async Task<bool> StartAsync(string ipText, int port, string? receiveRoot = null)
     {
         if (!IPAddress.TryParse(ipText, out var address) ||
             address.AddressFamily != AddressFamily.InterNetwork ||
@@ -74,20 +75,25 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         {
             await StopCoreAsync();
 
-            var identity = ProbeIdentity.Create(address);
+            ProbeIdentity? identity = null;
             WebApplication? app = null;
             try
             {
-                app = ProbeHost.Build(address, port, identity.ServerCertificate);
+                var pairing = receiveRoot is null ? null : new PairingSession();
+                identity = pairing is null ? ProbeIdentity.Create(address) : ProbeIdentity.CreateForPairing(address);
+                app = pairing is null
+                    ? ProbeHost.Build(address, port, identity.ServerCertificate)
+                    : ProbeHost.BuildForPairing(address, port, identity.ServerCertificate, pairing, receiveRoot!);
                 await app.StartAsync();
                 _identity = identity;
                 _app = app;
+                Pairing = pairing;
                 _boundAddress = address;
                 _boundPort = port;
                 EndpointText = $"https://{address}:{port}";
                 CaDerBase64 = identity.CaDerBase64;
                 ServerPublicKeyPin = identity.ServerPublicKeyPin;
-                StatusMessage = $"Kestrel 诊断宿主监听中：{EndpointText}";
+                StatusMessage = pairing is null ? $"Kestrel 诊断宿主监听中：{EndpointText}" : $"文件接收会话：{EndpointText}";
                 return true;
             }
             catch (Exception ex)
@@ -97,7 +103,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
                     await app.DisposeAsync();
                 }
 
-                identity.Dispose();
+                identity?.Dispose();
                 StatusMessage = $"无法在 {address}:{port} 启动诊断宿主：{ex.Message}";
                 return false;
             }
@@ -137,9 +143,9 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
             {
                 SslOptions = new SslClientAuthenticationOptions
                 {
-                    RemoteCertificateValidationCallback = (_, cert, _, _) =>
+                    RemoteCertificateValidationCallback = (_, cert, _, errors) =>
                     {
-                        if (cert is null)
+                        if (cert is null || (errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
                         {
                             return false;
                         }
@@ -172,6 +178,8 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         var app = _app;
         var identity = _identity;
         _app = null;
+        Pairing?.CloseInvitation();
+        Pairing = null;
         _identity = null;
         _boundAddress = null;
         _boundPort = 0;

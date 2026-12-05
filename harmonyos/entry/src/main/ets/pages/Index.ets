@@ -71,6 +71,10 @@ struct Index {
   }
 
   private openRoute(route: string): void {
+    if (route === 'ScanConfirm') {
+      this.navStack.pushPathByName('PairAndUpload', '');
+      return;
+    }
     if (route === 'SendConfirm' && this.draft.targetDeviceId.length === 0 && this.devices.length > 0) {
       this.draft.targetDeviceId = this.devices[0].id;
     }
@@ -179,6 +183,9 @@ struct Index {
   }
 
   private routeTitle(name: string): string {
+    if (name === 'PairAndUpload') {
+      return '配对与文件发送';
+    }
     if (name === 'ScanConfirm') {
       return '扫码与确认配对';
     }
@@ -214,8 +221,8 @@ struct Index {
   @Builder
   PageRouter(name: string) {
     NavDestination() {
-      if (name === 'Diagnostics') {
-        DiagnosticsView()
+      if (name === 'Diagnostics' || name === 'PairAndUpload') {
+        DiagnosticsView({ pairingOnly: name === 'PairAndUpload' })
       } else {
         Scroll() {
           if (name === 'ScanConfirm') {
@@ -226,7 +233,7 @@ struct Index {
                 this.applyScenario('ready');
                 this.navStack.pop();
               },
-              onOpenRealDiag: () => { this.openRoute('Diagnostics'); }
+              onOpenRealDiag: () => { this.openRoute('PairAndUpload'); }
             })
           } else if (name === 'DeviceDetail') {
             if (this.devices.length > 0) {

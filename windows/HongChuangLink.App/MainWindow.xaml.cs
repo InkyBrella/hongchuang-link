@@ -17,6 +17,8 @@ namespace HongChuangLink.App;
 public sealed partial class MainWindow : Window
 {
     private readonly DiagnosticsHostService _diagnostics = new();
+    private readonly string _receiveRoot = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "HongChuangLink");
     private List<DeviceRecord> _devices = [];
     private List<TransferRecord> _transfers = [];
     private List<InboxRecord> _inboxItems = [];
@@ -24,6 +26,7 @@ public sealed partial class MainWindow : Window
     private string _inboxFilter = "全部";
     private ScreenShareWindow? _screenShareWindow;
     private bool _isClosingCleanedUp;
+    private bool _pairDialogOpen;
 
     public MainWindow()
     {
@@ -32,12 +35,9 @@ public sealed partial class MainWindow : Window
 
         var candidates = DiagnosticsHostService.GetCandidateIpv4Addresses();
         NetworkInterfaceComboBox.ItemsSource = candidates;
-        NetworkInterfaceComboBox.SelectedIndex = 0;
+        NetworkInterfaceComboBox.SelectedIndex = candidates.Count > 1 ? 1 : 0;
 
-        SaveFolderTextBox.Text = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Downloads",
-            "HongChuangLink");
+        SaveFolderTextBox.Text = Path.Combine(_receiveRoot, "inbox");
 
         foreach (var snap in FrontendMockCatalog.AllScenarios)
         {
@@ -55,6 +55,10 @@ public sealed partial class MainWindow : Window
         TransfersSection.Visibility = tag == "transfers" ? Visibility.Visible : Visibility.Collapsed;
         InboxSection.Visibility = tag == "inbox" ? Visibility.Visible : Visibility.Collapsed;
         SettingsSection.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        if (tag == "inbox")
+        {
+            RefreshReceivedFiles();
+        }
     }
 
     public void ApplyScenario(string key)
@@ -574,16 +578,57 @@ public sealed partial class MainWindow : Window
 
     private async void OnOpenPairQrClick(object sender, RoutedEventArgs e)
     {
-        if (RootLayout.XamlRoot is null)
+        if (RootLayout.XamlRoot is null || _pairDialogOpen || _isClosingCleanedUp)
         {
             return;
         }
 
-        var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
-        var port = string.IsNullOrWhiteSpace(ProbePortTextBox.Text) ? "8443" : ProbePortTextBox.Text.Trim();
-        var pcName = string.IsNullOrWhiteSpace(PcNameTextBox.Text) ? "演示电脑" : PcNameTextBox.Text.Trim();
-        var dialog = PairingQrDialogBuilder.Create(RootLayout.XamlRoot, pcName, $"https://{ip}:{port}");
-        await dialog.ShowAsync();
+        _pairDialogOpen = true;
+        MainNavView.SelectedItem = NavDevicesItem;
+        try
+        {
+            if (_diagnostics.IsRunning && _diagnostics.Pairing is null)
+            {
+                ProbeStatusText.Text = "请先停止诊断宿主，再开启文件接收会话。";
+                return;
+            }
+
+            if (!_diagnostics.IsRunning)
+            {
+                var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
+                if (!int.TryParse(ProbePortTextBox.Text.Trim(), out var port))
+                {
+                    ProbeStatusText.Text = "请输入 1–65535 之间的数字端口。";
+                    return;
+                }
+
+                StartProbeButton.IsEnabled = false;
+                await _diagnostics.StartAsync(ip, port, _receiveRoot);
+                RefreshProbeUi();
+            }
+
+            if (_isClosingCleanedUp || _diagnostics.Pairing is not { } pairing)
+            {
+                return;
+            }
+            if (pairing.IsPaired)
+            {
+                ProbeStatusText.Text = "当前会话已配对一台手机。要更换设备，请停止接收并重新生成配对码。";
+                return;
+            }
+
+            var pcName = string.IsNullOrWhiteSpace(PcNameTextBox.Text) ? Environment.MachineName : PcNameTextBox.Text.Trim();
+            var dialog = PairingQrDialogBuilder.Create(RootLayout.XamlRoot, pcName, _diagnostics, pairing);
+            await dialog.ShowAsync();
+            if (pairing.IsPaired && _diagnostics.Pairing == pairing)
+            {
+                ProbeStatusText.Text = $"手机已配对，正在接收：{_diagnostics.EndpointText}";
+            }
+        }
+        finally
+        {
+            _pairDialogOpen = false;
+        }
     }
 
     private void OnOpenScreenShareWindowClick(object sender, RoutedEventArgs e)
@@ -634,6 +679,27 @@ public sealed partial class MainWindow : Window
         var dir = SaveFolderTextBox.Text;
         Directory.CreateDirectory(dir);
         await Launcher.LaunchFolderPathAsync(dir);
+    }
+
+    private void OnRefreshReceivedFilesClick(object sender, RoutedEventArgs e) => RefreshReceivedFiles();
+
+    private void RefreshReceivedFiles()
+    {
+        try
+        {
+            var inbox = new DirectoryInfo(Path.Combine(_receiveRoot, "inbox"));
+            var files = inbox.Exists
+                ? inbox.EnumerateFiles().OrderByDescending(file => file.LastWriteTimeUtc).Take(20)
+                    .Select(file => $"{file.Name}  ·  {file.Length:N0} B").ToArray()
+                : [];
+            ReceivedFilesList.ItemsSource = files;
+            ReceivedFilesStatus.Text = files.Length == 0 ? "尚未收到文件" : "最近收到的文件（最多 20 项）";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            ReceivedFilesList.ItemsSource = Array.Empty<string>();
+            ReceivedFilesStatus.Text = "无法读取接收目录";
+        }
     }
 
     private void OnExperimentalNotifyToggled(object sender, RoutedEventArgs e)

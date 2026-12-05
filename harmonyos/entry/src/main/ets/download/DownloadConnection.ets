@@ -1,6 +1,6 @@
 import { http } from '@kit.NetworkKit';
 import { loadStoredPairing, StoredPairing } from '../pairing/PairingAsset';
-import { pairedTransferRequest } from '../pairing/PairingConnection';
+import { PairedResponse, pairedTransferRequest } from '../pairing/PairingConnection';
 import { isUploadIdentifier, maxUploadSize, validTransferChunkSize } from '../upload/UploadFile';
 
 const offersPath = '/v1/offers';
@@ -39,7 +39,7 @@ export async function downloadPairing(deviceId: string): Promise<StoredPairing> 
   return pairing;
 }
 
-function checkDownloadResponse(response: http.HttpResponse): void {
+function checkDownloadResponse(response: PairedResponse): void {
   if (response.responseCode === http.ResponseCode.OK) {
     return;
   }

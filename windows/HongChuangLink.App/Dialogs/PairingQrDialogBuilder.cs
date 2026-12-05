@@ -1,139 +1,115 @@
-using System;
-using HongChuangLink.App.Models;
-using Microsoft.UI;
+using HongChuangLink.App.Services;
+using HongChuangLink.Host;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using QRCoder;
+using Windows.Storage.Streams;
 
 namespace HongChuangLink.App.Dialogs;
 
 public static class PairingQrDialogBuilder
 {
-    private const int QrSize = 21;
-    private const int ValiditySeconds = 120;
-
-    public static ContentDialog Create(XamlRoot xamlRoot, string pcDisplayName, string endpointText)
+    public static ContentDialog Create(XamlRoot xamlRoot, string pcDisplayName, DiagnosticsHostService host,
+        PairingSession pairing)
     {
-        var seed = Guid.NewGuid().ToString("N");
-        var remainingSeconds = ValiditySeconds;
-        var expired = false;
+        var qr = new Image { Width = 340, Height = 340 };
+        var status = new TextBlock { TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        var refresh = new Button { Content = "刷新二维码", HorizontalAlignment = HorizontalAlignment.Center };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        var issuedAt = 0L;
+        var closed = false;
 
-        var infoText = new TextBlock
+        void UpdateStatus()
         {
-            Text = $"电脑名称：{pcDisplayName}\n监听端点：{endpointText}\n该二维码为一次性短时令牌，过期后需刷新重新生成。",
-            TextWrapping = TextWrapping.Wrap,
-        };
+            var remaining = PairingSession.InvitationLifetime - TimeProvider.System.GetElapsedTime(issuedAt);
+            if (host.Pairing != pairing || pairing.IsPaired || remaining <= TimeSpan.Zero)
+            {
+                qr.Source = null;
+                status.Text = host.Pairing != pairing ? "接收会话已停止" :
+                    pairing.IsPaired ? "已配对，可在手机上选择文件并发送。" : "二维码已过期";
+                refresh.IsEnabled = host.Pairing == pairing && !pairing.IsPaired;
+                timer.Stop();
+                return;
+            }
 
-        var qrGrid = new Grid { Width = 220, Height = 220 };
-        for (var i = 0; i < QrSize; i++)
-        {
-            qrGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-            qrGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            status.Text = $"等待手机确认 · 剩余 {Math.Ceiling(remaining.TotalSeconds):0} 秒";
         }
 
-        var overlayText = new TextBlock
+        async Task IssueAsync()
         {
-            Text = "二维码已过期，请点击刷新", Foreground = new SolidColorBrush(Colors.White),
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
-            TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var overlay = new Border
-        {
-            Background = new SolidColorBrush(Colors.DarkRed), Opacity = 0.88,
-            Visibility = Visibility.Collapsed, Child = overlayText,
-        };
-        var qrStack = new Grid();
-        qrStack.Children.Add(qrGrid);
-        qrStack.Children.Add(overlay);
-
-        var qrFrame = new Border
-        {
-            Background = new SolidColorBrush(Colors.White), Padding = new Thickness(12),
-            HorizontalAlignment = HorizontalAlignment.Center, Child = qrStack,
-        };
-        var countdownText = new TextBlock { TextAlignment = TextAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
-        var statusText = new TextBlock
-        {
-            Text = "等待鸿蒙手机扫码并确认电脑身份…", TextWrapping = TextWrapping.Wrap,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        };
-
-        var refreshButton = new Button { Content = "刷新二维码" };
-        var expireButton = new Button { Content = "模拟过期（M0 验收）" };
-        var buttonPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, Spacing = 8,
-            HorizontalAlignment = HorizontalAlignment.Center, Children = { refreshButton, expireButton },
-        };
-
-        var content = new StackPanel
-        {
-            Spacing = 12, Children = { infoText, qrFrame, countdownText, statusText, buttonPanel },
-        };
-
-        void UpdateQr()
-        {
-            qrGrid.Children.Clear();
-            var matrix = FrontendMockCatalog.BuildSyntheticQrMatrix(seed, QrSize);
-            for (var y = 0; y < QrSize; y++)
+            refresh.IsEnabled = false;
+            qr.Source = null;
+            var payload = host.Pairing == pairing
+                ? pairing.Issue(host.EndpointText, host.CaDerBase64, host.ServerPublicKeyPin) : null;
+            if (payload is null)
             {
-                for (var x = 0; x < QrSize; x++)
+                UpdateStatus();
+                return;
+            }
+
+            issuedAt = TimeProvider.System.GetTimestamp();
+            try
+            {
+                using var generator = new QRCodeGenerator();
+                using var code = generator.CreateQrCode(payload, QRCodeGenerator.ECCLevel.M);
+                using var png = new PngByteQRCode(code);
+                using var stream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
                 {
-                    var cell = new Border { Background = new SolidColorBrush(matrix[y, x] ? Colors.Black : Colors.White) };
-                    Grid.SetRow(cell, y);
-                    Grid.SetColumn(cell, x);
-                    qrGrid.Children.Add(cell);
+                    writer.WriteBytes(png.GetGraphic(8));
+                    await writer.StoreAsync();
                 }
+
+                stream.Seek(0);
+                var bitmap = new BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                if (closed)
+                {
+                    return;
+                }
+
+                qr.Source = bitmap;
+                refresh.IsEnabled = true;
+                timer.Start();
+                UpdateStatus();
             }
-        }
-
-        void UpdateState()
-        {
-            countdownText.Text = expired ? "二维码已过期" : $"有效期剩余 {remainingSeconds} 秒";
-            overlay.Visibility = expired ? Visibility.Visible : Visibility.Collapsed;
-            qrGrid.Opacity = expired ? 0.35 : 1.0;
-        }
-
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        timer.Tick += (_, _) =>
-        {
-            if (expired) return;
-            remainingSeconds--;
-            if (remainingSeconds <= 0)
+            catch (Exception)
             {
-                remainingSeconds = 0;
-                expired = true;
+                pairing.CloseInvitation();
+                timer.Stop();
+                status.Text = "无法生成二维码，请重试。";
+                refresh.IsEnabled = host.Pairing == pairing && !pairing.IsPaired;
             }
-            UpdateState();
-        };
+        }
 
-        refreshButton.Click += (_, _) =>
-        {
-            seed = Guid.NewGuid().ToString("N");
-            remainingSeconds = ValiditySeconds;
-            expired = false;
-            UpdateQr();
-            UpdateState();
-        };
-        expireButton.Click += (_, _) =>
-        {
-            remainingSeconds = 0;
-            expired = true;
-            UpdateState();
-        };
-
+        timer.Tick += (_, _) => UpdateStatus();
+        refresh.Click += async (_, _) => await IssueAsync();
         var dialog = new ContentDialog
         {
-            XamlRoot = xamlRoot, Title = "配对二维码（一次性短时令牌）",
-            CloseButtonText = "关闭", Content = content,
+            XamlRoot = xamlRoot,
+            Title = "配对二维码",
+            CloseButtonText = "关闭",
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    new TextBlock { Text = $"{pcDisplayName}\n{host.EndpointText}", TextWrapping = TextWrapping.Wrap },
+                    qr,
+                    status,
+                    refresh
+                }
+            }
         };
 
-        dialog.Closed += (_, _) => timer.Stop();
-        UpdateQr();
-        UpdateState();
-        timer.Start();
+        dialog.Opened += async (_, _) => await IssueAsync();
+        dialog.Closed += (_, _) =>
+        {
+            closed = true;
+            timer.Stop();
+            pairing.CloseInvitation();
+        };
         return dialog;
     }
 }

@@ -188,6 +188,16 @@
                     <!-- 3. 收件箱页 -->
                     <StackPanel x:Name="InboxSection" Spacing="16" Visibility="Collapsed">
                         <TextBlock Text="收件箱" FontSize="22" FontWeight="SemiBold" />
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="实际接收" FontWeight="SemiBold" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="刷新" Click="OnRefreshReceivedFilesClick" />
+                                <Button Content="打开接收目录" Click="OnOpenSaveFolderClick" />
+                            </StackPanel>
+                            <TextBlock x:Name="ReceivedFilesStatus" />
+                            <ItemsControl x:Name="ReceivedFilesList" />
+                        </StackPanel>
+                        <TextBlock Text="M0 收件演示" FontWeight="SemiBold" />
                         <TextBlock Text="收到的纯文本仅保留在当前解锁会话中，点击「复制」后才写入系统剪贴板；桌面通知不展示敏感正文。"
                                    FontSize="13"
                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"

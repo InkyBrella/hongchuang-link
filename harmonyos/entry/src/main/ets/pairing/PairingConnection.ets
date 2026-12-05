@@ -1,10 +1,17 @@
+import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { http } from '@kit.NetworkKit';
-import { PairingInvitation } from './PairingCode';
+import { rcp } from '@kit.RemoteCommunicationKit';
+import { PairingInvitation, PairingPreview } from './PairingCode';
 import { StoredPairing } from './PairingAsset';
 
 interface PairingRequest {
   token: string;
+}
+
+export interface PairedResponse {
+  responseCode: number;
+  result: string | ArrayBuffer;
 }
 
 export function windowsConnectionMessage(code: number, https: boolean): string {
@@ -45,44 +52,77 @@ export function applyHttpsTrust(options: http.HttpRequestOptions, ca: string, pi
   options.certificatePinning = { publicKeyHash: pin, hashAlgorithm: 'SHA-256' };
 }
 
-export async function redeemPairing(invitation: PairingInvitation): Promise<http.HttpResponse> {
-  const options = lanRequestOptions(http.RequestMethod.POST);
+export async function redeemPairing(invitation: PairingInvitation): Promise<PairedResponse> {
   const body: PairingRequest = { token: invitation.token };
-  options.header = { 'Content-Type': 'application/json' };
-  options.extraData = JSON.stringify(body);
-  applyHttpsTrust(options, invitation.caDer, invitation.pin);
-  const request = http.createHttp();
-  try {
-    return await request.request(`https://${invitation.address}:${invitation.port}/v1/pair`, options);
-  } catch (error) {
-    throw new Error(windowsConnectionMessage((error as BusinessError).code, true));
-  } finally {
-    request.destroy();
-  }
+  return await secureRequest(invitation, 'POST', '/v1/pair', { 'Content-Type': 'application/json' },
+    JSON.stringify(body), 4000, 0);
 }
 
 export async function pairedTransferRequest(pairing: StoredPairing, method: http.RequestMethod, path: string,
-  data?: string | ArrayBuffer, readTimeout: number = 15000, binaryLimit: number = 0): Promise<http.HttpResponse> {
-  const options = lanRequestOptions(method);
-  options.readTimeout = readTimeout;
-  if (binaryLimit > 0) {
-    options.expectDataType = http.HttpDataType.ARRAY_BUFFER;
-    options.maxLimit = binaryLimit;
+  data?: string | ArrayBuffer, readTimeout: number = 15000, binaryLimit: number = 0): Promise<PairedResponse> {
+  const headers: rcp.RequestHeaders = { 'Authorization': `Bearer ${pairing.credential}` };
+  if (data !== undefined) {
+    headers['Content-Type'] = typeof data === 'string' ? 'application/json' : 'application/octet-stream';
   }
-  if (data === undefined) {
-    options.header = { 'Authorization': `Bearer ${pairing.credential}` };
-  } else {
-    options.header = { 'Authorization': `Bearer ${pairing.credential}`,
-      'Content-Type': typeof data === 'string' ? 'application/json' : 'application/octet-stream' };
-    options.extraData = data;
-  }
-  applyHttpsTrust(options, pairing.caDer, pairing.pin);
-  const request = http.createHttp();
+  return await secureRequest(pairing, method, path, headers, data, readTimeout, binaryLimit);
+}
+
+async function secureRequest(pairing: PairingPreview, method: rcp.HttpMethod, path: string,
+  headers: rcp.RequestHeaders, data: string | ArrayBuffer | undefined, timeout: number,
+  binaryLimit: number): Promise<PairedResponse> {
+  const lines = pairing.caDer.match(/.{1,64}/g) ?? [];
+  const caPem = `-----BEGIN CERTIFICATE-----\n${lines.join('\n')}\n-----END CERTIFICATE-----\n`;
+  const buffer = new Uint8Array(binaryLimit > 0 ? binaryLimit : 1024);
+  let size = 0;
+  let limitExceeded = false;
+  let session: rcp.Session | undefined;
   try {
-    return await request.request(`https://${pairing.address}:${pairing.port}${path}`, options);
+    // Each request gets its own trust context, even after re-pairing at the same address.
+    session = rcp.createSession({
+      requestConfiguration: {
+        proxy: 'no-proxy',
+        transfer: { autoRedirect: false, timeout: { connectMs: 4000, transferMs: timeout } },
+        security: {
+          remoteValidation: { content: caPem },
+          certificatePinning: { kind: 'public-key', publicKeyHash: pairing.pin, hashAlgorithm: 'SHA-256' }
+        },
+        tracing: {
+          httpEventsHandler: {
+            onDataReceive: (chunk: ArrayBuffer): number => {
+              if (limitExceeded || chunk.byteLength > buffer.byteLength - size) {
+                limitExceeded = true;
+                session?.cancel();
+                return 0;
+              }
+              buffer.set(new Uint8Array(chunk), size);
+              size += chunk.byteLength;
+              return chunk.byteLength;
+            }
+          }
+        }
+      }
+    });
+    const request = new rcp.Request(`https://${pairing.address}:${pairing.port}${path}`, method, headers, data);
+    const response = await session.fetch(request);
+    if (limitExceeded) {
+      throw new Error('Response limit exceeded');
+    }
+    return {
+      responseCode: response.statusCode,
+      result: binaryLimit > 0 ? buffer.buffer.slice(0, size) :
+        util.TextDecoder.create('utf-8').decodeToString(buffer.subarray(0, size))
+    };
   } catch (error) {
-    throw new Error(windowsConnectionMessage((error as BusinessError).code, true));
+    if (limitExceeded) {
+      throw new Error('Windows 返回的响应超出大小限制。');
+    }
+    const code = (error as BusinessError).code;
+    if (code === 1007900035 || code === 1007900090) {
+      throw new Error(windowsConnectionMessage(2300060, true));
+    }
+    throw new Error(windowsConnectionMessage(code >= 1007900000 && code < 1007900100 ?
+      2300000 + (code - 1007900000) : 0, true));
   } finally {
-    request.destroy();
+    session?.close();
   }
 }
