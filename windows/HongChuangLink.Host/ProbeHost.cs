@@ -19,6 +19,7 @@ public static class ProbeHost
     private const int MaxMessageBytes = 4096;
     private static ReadOnlySpan<byte> ControlProbe => "HongChuang-Link M0 WSS probe"u8;
     private static readonly JsonSerializerOptions UploadJson = new(JsonSerializerDefaults.Web);
+    private static readonly JsonSerializerOptions OfferJson = new(JsonSerializerDefaults.Web);
 
     public static WebApplication Build(IPAddress address, int port, X509Certificate2 serverCertificate) =>
         Build(address, port, serverCertificate, null, null, null);
@@ -42,7 +43,7 @@ public static class ProbeHost
     }
 
     public static WebApplication BuildForPairing(IPAddress address, int port, X509Certificate2 serverCertificate,
-        PairingSession pairing, string storageRoot)
+        PairingSession pairing, string storageRoot, ShareStore? shareStore = null)
     {
         var app = BuildDiagnostics(address, port, serverCertificate, null);
         app.MapPost("/v1/pair", async (HttpContext context) =>
@@ -77,6 +78,7 @@ public static class ProbeHost
         // Pairing is session-only. An old partial upload must not block a new device.
         var sessionRoot = Path.Combine(storageRoot, "sessions", Guid.NewGuid().ToString("N"));
         EnableUploads(app, new UploadStore(sessionRoot, Path.Combine(storageRoot, "inbox")), pairing.IsAuthorized);
+        EnableOffers(app, shareStore ?? new ShareStore(), pairing.IsAuthorized);
         return app;
     }
 
@@ -168,6 +170,72 @@ public static class ProbeHost
                     context.RequestAborted);
                 return (StatusCodes.Status200OK, status);
             }));
+    }
+
+    private static void EnableOffers(WebApplication app, ShareStore store, Func<string, bool> authorize)
+    {
+        app.Lifetime.ApplicationStopped.Register(store.Dispose);
+        app.MapGet("/v1/offers", async context =>
+            await HandleOfferAsync(context, authorize, async () =>
+            {
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                await context.Response.WriteAsJsonAsync(new { offers = store.GetOffers() }, OfferJson,
+                    context.RequestAborted);
+            }));
+
+        app.MapGet("/v1/offers/{offerId}", async context =>
+            await HandleOfferAsync(context, authorize, async () =>
+            {
+                var offer = store.GetOffer(context.Request.RouteValues["offerId"] as string);
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                await context.Response.WriteAsJsonAsync(offer, OfferJson, context.RequestAborted);
+            }));
+
+        app.MapGet("/v1/offers/{offerId}/chunks/{offset}", async context =>
+            await HandleOfferAsync(context, authorize, async () =>
+            {
+                var bytes = await store.ReadChunkAsync(
+                    context.Request.RouteValues["offerId"] as string,
+                    context.Request.RouteValues["offset"] as string ?? string.Empty,
+                    context.RequestAborted);
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                context.Response.ContentType = "application/octet-stream";
+                context.Response.ContentLength = bytes.Length;
+                await context.Response.Body.WriteAsync(bytes, context.RequestAborted);
+            }));
+    }
+
+    private static async Task HandleOfferAsync(HttpContext context, Func<string, bool> authorize,
+        Func<Task> handler)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (!IsAuthorized(context.Request.Headers.Authorization, authorize))
+        {
+            await WriteOfferErrorAsync(context, StatusCodes.Status401Unauthorized, "unauthorized");
+            return;
+        }
+
+        try
+        {
+            await handler();
+        }
+        catch (ShareException error)
+        {
+            await WriteOfferErrorAsync(context, error.StatusCode, error.Code);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+        }
+        catch (Exception)
+        {
+            await WriteOfferErrorAsync(context, StatusCodes.Status500InternalServerError, "share_read_failed");
+        }
+    }
+
+    private static Task WriteOfferErrorAsync(HttpContext context, int statusCode, string code)
+    {
+        context.Response.StatusCode = statusCode;
+        return context.Response.WriteAsJsonAsync(new { code }, OfferJson, context.RequestAborted);
     }
 
     private static async Task HandleAsync(HttpContext context, Func<string, bool> authorize,

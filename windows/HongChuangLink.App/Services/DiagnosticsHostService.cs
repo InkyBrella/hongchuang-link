@@ -14,6 +14,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ProbeIdentity? _identity;
     private WebApplication? _app;
+    private ShareStore? _shareStore;
     private IPAddress? _boundAddress;
     private int _boundPort;
 
@@ -77,16 +78,19 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
 
             ProbeIdentity? identity = null;
             WebApplication? app = null;
+            ShareStore? shareStore = null;
             try
             {
                 var pairing = receiveRoot is null ? null : new PairingSession();
                 identity = pairing is null ? ProbeIdentity.Create(address) : ProbeIdentity.CreateForPairing(address);
+                shareStore = pairing is null ? null : new ShareStore();
                 app = pairing is null
                     ? ProbeHost.Build(address, port, identity.ServerCertificate)
-                    : ProbeHost.BuildForPairing(address, port, identity.ServerCertificate, pairing, receiveRoot!);
+                    : ProbeHost.BuildForPairing(address, port, identity.ServerCertificate, pairing, receiveRoot!, shareStore);
                 await app.StartAsync();
                 _identity = identity;
                 _app = app;
+                _shareStore = shareStore;
                 Pairing = pairing;
                 _boundAddress = address;
                 _boundPort = port;
@@ -104,6 +108,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
                 }
 
                 identity?.Dispose();
+                shareStore?.Dispose();
                 StatusMessage = $"无法在 {address}:{port} 启动诊断宿主：{ex.Message}";
                 return false;
             }
@@ -127,6 +132,42 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
             _gate.Release();
         }
     }
+
+    public async Task<ShareStatus> PublishShareAsync(string selectedFilePath,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_app is null || Pairing is not { IsPaired: true } || _shareStore is null)
+            {
+                throw new InvalidOperationException("已配对的文件接收宿主未运行，无法发布文件分享。");
+            }
+
+            return await _shareStore.PublishAsync(selectedFilePath, cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<ShareStatus> CancelShareAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            return _shareStore is null
+                ? ShareStatus.None
+                : await _shareStore.CancelAsync(cancellationToken);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public ShareStatus GetShareStatus() => _shareStore?.GetStatus() ?? ShareStatus.None;
 
     public async Task<string> VerifyHealthAsync()
     {
@@ -177,7 +218,9 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     {
         var app = _app;
         var identity = _identity;
+        var shareStore = _shareStore;
         _app = null;
+        _shareStore = null;
         Pairing?.CloseInvitation();
         Pairing = null;
         _identity = null;
@@ -186,6 +229,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         EndpointText = "未启动";
         CaDerBase64 = string.Empty;
         ServerPublicKeyPin = string.Empty;
+        shareStore?.Dispose();
 
         if (app is not null)
         {
