@@ -111,6 +111,7 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="本机名称与局域网监听网卡" FontWeight="SemiBold" />
@@ -118,6 +119,11 @@
                                         <TextBox x:Name="PcNameTextBox" Width="210" Header="电脑显示名称" Text="演示电脑 (Windows 11)" />
                                         <ComboBox x:Name="NetworkInterfaceComboBox" Width="190" Header="监听 IPv4 地址" />
                                     </StackPanel>
+                                    <TextBlock x:Name="PairingSessionSummaryText"
+                                               Text="当前连接会话：未启动（点击「生成配对二维码」即可开启收发会话）"
+                                               FontSize="12"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
                                 </StackPanel>
 
                                 <Button Grid.Column="1"
@@ -126,11 +132,145 @@
                                         Style="{StaticResource AccentButtonStyle}"
                                         Click="OnOpenPairQrClick" />
 
-                                <Button Grid.Column="2"
+                                <Button x:Name="StopSessionQuickButton"
+                                        Grid.Column="2"
+                                        VerticalAlignment="Bottom"
+                                        Content="停止连接会话"
+                                        IsEnabled="False"
+                                        Click="OnStopProbeClick" />
+
+                                <Button Grid.Column="3"
                                         VerticalAlignment="Bottom"
                                         Content="打开投屏接收窗"
                                         Click="OnOpenScreenShareWindowClick" />
                             </Grid>
+                        </Border>
+
+                        <!-- Windows → 鸿蒙 单文件分享产品卡片 -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                CornerRadius="10"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Padding="16">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                        <TextBlock Text="向手机分享文件（Windows → 鸿蒙）" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <Border x:Name="ReverseShareBadgeBorder"
+                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                CornerRadius="4"
+                                                Padding="8,2"
+                                                VerticalAlignment="Center">
+                                            <TextBlock x:Name="ReverseShareBadgeText" Text="未配对" FontSize="11" />
+                                        </Border>
+                                        <ProgressRing x:Name="ReverseShareBusyRing"
+                                                      Width="18"
+                                                      Height="18"
+                                                      IsActive="False"
+                                                      Visibility="Collapsed"
+                                                      VerticalAlignment="Center" />
+                                    </StackPanel>
+
+                                    <Button x:Name="PickShareFileButton"
+                                            Grid.Column="1"
+                                            Content="选择文件…"
+                                            AutomationProperties.Name="选择要分享给手机的文件"
+                                            Click="OnPickShareFileClick" />
+
+                                    <Button x:Name="RefreshShareStatusButton"
+                                            Grid.Column="2"
+                                            Content="刷新状态"
+                                            AutomationProperties.Name="刷新当前文件分享状态"
+                                            Click="OnRefreshShareStatusClick" />
+                                </Grid>
+
+                                <TextBlock x:Name="ReverseShareStatusText"
+                                           Text="请先与鸿蒙手机完成扫码配对，然后选择一个本地文件并点击「确认分享」。"
+                                           FontSize="13"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+
+                                <!-- 待确认分享预览区 -->
+                                <Border x:Name="PendingSharePanel"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        CornerRadius="8"
+                                        Padding="14,12"
+                                        Visibility="Collapsed">
+                                    <Grid ColumnSpacing="12" RowSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="4">
+                                            <TextBlock x:Name="PendingShareTitleText"
+                                                       FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       MaxLines="1" />
+                                            <TextBlock x:Name="PendingShareMetaText"
+                                                       FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock x:Name="PendingShareReplaceHintText"
+                                                       Text="确认分享后将替换当前活动分享，原分享立即失效。"
+                                                       FontSize="12"
+                                                       Foreground="#F59E0B"
+                                                       TextWrapping="Wrap"
+                                                       Visibility="Collapsed" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                            <Button x:Name="ConfirmShareButton"
+                                                    Content="确认分享"
+                                                    Style="{StaticResource AccentButtonStyle}"
+                                                    AutomationProperties.Name="确认发布当前所选文件分享"
+                                                    Click="OnConfirmShareClick" />
+                                            <Button x:Name="ClearPendingShareButton"
+                                                    Content="清除所选"
+                                                    AutomationProperties.Name="清除待确认的所选文件"
+                                                    Click="OnClearPendingShareClick" />
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
+                                <!-- 当前活动分享区 -->
+                                <Border x:Name="ActiveSharePanel"
+                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                        CornerRadius="8"
+                                        Padding="14,12"
+                                        Visibility="Collapsed">
+                                    <Grid ColumnSpacing="12" RowSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="4">
+                                            <TextBlock x:Name="ActiveShareFileNameText"
+                                                       FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       MaxLines="1" />
+                                            <TextBlock x:Name="ActiveShareMetaText"
+                                                       FontSize="12"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock x:Name="ActiveShareShaText"
+                                                       FontSize="11"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       IsTextSelectionEnabled="True"
+                                                       TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <Button x:Name="CancelShareButton"
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                Content="取消分享"
+                                                AutomationProperties.Name="取消当前正在生效的文件分享"
+                                                Click="OnCancelShareClick" />
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
                         </Border>
 
                         <!-- 已配对手机列表 / 空状态容器 -->
@@ -186,6 +326,41 @@
                     <!-- 2. 传输页 -->
                     <StackPanel x:Name="TransfersSection" Spacing="16" Visibility="Collapsed">
                         <TextBlock Text="文件传输与完整性校验" FontSize="22" FontWeight="SemiBold" />
+
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                CornerRadius="10"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Padding="16">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="电脑 → 手机文件分享（实际状态）" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="TransfersReverseShareSummaryText"
+                                               Text="当前暂无生效中的电脑文件分享。"
+                                               FontSize="13"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Content="选择文件分享"
+                                        Style="{StaticResource AccentButtonStyle}"
+                                        Click="OnGoToShareWorkspaceClick" />
+                                <Button x:Name="TransfersCancelShareButton"
+                                        Grid.Column="2"
+                                        VerticalAlignment="Center"
+                                        Content="取消当前分享"
+                                        Visibility="Collapsed"
+                                        Click="OnCancelShareClick" />
+                            </Grid>
+                        </Border>
+
+                        <TextBlock Text="M0 传输状态演示" FontWeight="SemiBold" />
                         <TextBlock Text="支持断网等待续传与完成后 SHA-256 独立校验展示。" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         <StackPanel x:Name="TransfersListHost" Spacing="12" />
                     </StackPanel>

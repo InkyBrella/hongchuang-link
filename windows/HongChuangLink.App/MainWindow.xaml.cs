@@ -10,8 +10,10 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
+using WinRT.Interop;
 
 namespace HongChuangLink.App;
 
@@ -28,6 +30,13 @@ public sealed partial class MainWindow : Window
     private ScreenShareWindow? _screenShareWindow;
     private bool _isClosingCleanedUp;
     private bool _pairDialogOpen;
+    private string? _pendingShareFilePath;
+    private string _pendingShareFileName = string.Empty;
+    private long _pendingShareFileSize;
+    private bool _shareBusy;
+    private bool _hadActiveShareLastRefresh;
+    private string _reverseShareNotice = string.Empty;
+    private bool _reverseShareNoticeIsError;
 
     public MainWindow()
     {
@@ -49,6 +58,7 @@ public sealed partial class MainWindow : Window
         Closed += OnMainWindowClosed;
         ScenarioComboBox.SelectedIndex = 0;
         MainNavView.SelectedItem = NavDevicesItem;
+        RefreshProbeUi();
     }
 
     private void ApplyBrandIcons()
@@ -82,6 +92,10 @@ public sealed partial class MainWindow : Window
         if (tag == "inbox")
         {
             RefreshReceivedFiles();
+        }
+        else if (tag is "devices" or "transfers")
+        {
+            RefreshReverseShareUi();
         }
     }
 
@@ -541,10 +555,363 @@ public sealed partial class MainWindow : Window
         ProbeStatusText.Text = _diagnostics.StatusMessage;
         ProbeCaTextBox.Text = _diagnostics.CaDerBase64;
         ProbePinTextBox.Text = _diagnostics.ServerPublicKeyPin;
-        StartProbeButton.IsEnabled = !_diagnostics.IsRunning;
-        StopProbeButton.IsEnabled = _diagnostics.IsRunning;
-        CheckProbeHealthButton.IsEnabled = _diagnostics.IsRunning;
+        StartProbeButton.IsEnabled = !_diagnostics.IsRunning && !_shareBusy;
+        StopProbeButton.IsEnabled = _diagnostics.IsRunning && !_shareBusy;
+        StopSessionQuickButton.IsEnabled = _diagnostics.IsRunning && !_shareBusy;
+        CheckProbeHealthButton.IsEnabled = _diagnostics.IsRunning && !_shareBusy;
         ProbeStateBadgeText.Text = _diagnostics.IsRunning ? $"运行中 ({_diagnostics.EndpointText})" : "未运行";
+
+        if (!_diagnostics.IsRunning)
+        {
+            PairingSessionSummaryText.Text = "当前连接会话：未启动（点击「生成配对二维码」即可开启收发会话）";
+        }
+        else if (_diagnostics.Pairing is null)
+        {
+            PairingSessionSummaryText.Text = $"当前连接会话：仅 M0 诊断探针运行中（{_diagnostics.EndpointText}），如需配对收发请先点击「停止连接会话」。";
+        }
+        else if (_diagnostics.Pairing.IsPaired)
+        {
+            PairingSessionSummaryText.Text = $"当前连接会话：已配对鸿蒙手机（{_diagnostics.EndpointText}），可双向收发文件。";
+        }
+        else
+        {
+            PairingSessionSummaryText.Text = $"当前连接会话：已监听 {_diagnostics.EndpointText}，等待鸿蒙手机扫码确认配对。";
+        }
+
+        RefreshReverseShareUi();
+    }
+
+    private void RefreshReverseShareUi()
+    {
+        var paired = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
+        var backendSupported = ReverseShareBridge.IsBackendSupported;
+        var shareStatus = backendSupported ? ReverseShareBridge.GetStatus(_diagnostics) : ReverseShareSnapshot.Unsupported;
+
+        if (_hadActiveShareLastRefresh && !shareStatus.IsActive && !_shareBusy && string.IsNullOrEmpty(_reverseShareNotice))
+        {
+            _reverseShareNotice = paired
+                ? "当前活动分享已结束或因源文件变化自动失效。"
+                : "连接会话已停止，原文件分享已关闭。";
+            _reverseShareNoticeIsError = !paired;
+        }
+        _hadActiveShareLastRefresh = shareStatus.IsActive;
+
+        ReverseShareBusyRing.IsActive = _shareBusy;
+        ReverseShareBusyRing.Visibility = _shareBusy ? Visibility.Visible : Visibility.Collapsed;
+
+        PickShareFileButton.IsEnabled = !_shareBusy;
+        RefreshShareStatusButton.IsEnabled = !_shareBusy;
+
+        var hasPending = !string.IsNullOrEmpty(_pendingShareFilePath);
+        PendingSharePanel.Visibility = hasPending ? Visibility.Visible : Visibility.Collapsed;
+        if (hasPending)
+        {
+            PendingShareTitleText.Text = $"待确认文件：{_pendingShareFileName}";
+            PendingShareMetaText.Text = $"文件大小：{FormatFileSize(_pendingShareFileSize)}（{_pendingShareFileSize:N0} 字节）";
+            PendingShareReplaceHintText.Visibility = shareStatus.IsActive ? Visibility.Visible : Visibility.Collapsed;
+            ConfirmShareButton.IsEnabled = !_shareBusy;
+            ClearPendingShareButton.IsEnabled = !_shareBusy;
+        }
+
+        ActiveSharePanel.Visibility = shareStatus.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        TransfersCancelShareButton.Visibility = shareStatus.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        TransfersCancelShareButton.IsEnabled = shareStatus.IsActive && !_shareBusy;
+
+        if (shareStatus.IsActive)
+        {
+            var sizeVal = shareStatus.Size ?? 0L;
+            var chunkVal = shareStatus.ChunkSize ?? 0;
+            ActiveShareFileNameText.Text = $"正在分享：{shareStatus.FileName}";
+            ActiveShareMetaText.Text = $"大小：{FormatFileSize(sizeVal)}（{sizeVal:N0} 字节）  ·  分块大小：{FormatFileSize(chunkVal)}";
+            ActiveShareShaText.Text = $"SHA-256：{shareStatus.Sha256}";
+            CancelShareButton.IsEnabled = !_shareBusy;
+            TransfersReverseShareSummaryText.Text =
+                $"正在分享「{shareStatus.FileName}」（{FormatFileSize(sizeVal)}，{sizeVal:N0} 字节），等待已配对鸿蒙手机查找并下载。";
+        }
+        else if (!backendSupported)
+        {
+            TransfersReverseShareSummaryText.Text = hasPending
+                ? $"已选定待确认文件「{_pendingShareFileName}」（{FormatFileSize(_pendingShareFileSize)}）；当前分支尚未合入后端反向分享服务，未发布局域网分享。"
+                : "当前分支尚未合入后端反向分享接口（PublishShareAsync），可先验证选文件与确认交互。";
+        }
+        else if (!paired)
+        {
+            TransfersReverseShareSummaryText.Text = "当前尚未配对鸿蒙手机。配对后可从电脑选择单文件分享至手机下载。";
+        }
+        else
+        {
+            TransfersReverseShareSummaryText.Text = hasPending
+                ? $"已选定待确认文件「{_pendingShareFileName}」（{FormatFileSize(_pendingShareFileSize)}），尚未确认发布。"
+                : "已配对鸿蒙手机，当前暂无生效中的电脑文件分享。";
+        }
+
+        // Top badge state
+        if (_shareBusy)
+        {
+            SetShareBadge("处理中…", BrushOf(0x0A, 0x59, 0xF7), new SolidColorBrush(Colors.White));
+        }
+        else if (shareStatus.IsActive)
+        {
+            SetShareBadge("分享生效中 · 等待手机下载", BrushOf(0x1E, 0x8E, 0x3E), new SolidColorBrush(Colors.White));
+        }
+        else if (!backendSupported)
+        {
+            SetShareBadge("后端接口待合入", BrushOf(0xD9, 0x77, 0x06), new SolidColorBrush(Colors.White));
+        }
+        else if (!paired)
+        {
+            SetShareBadge("未配对", BrushOf(0x6B, 0x72, 0x80), new SolidColorBrush(Colors.White));
+        }
+        else if (hasPending)
+        {
+            SetShareBadge("已配对 · 待确认分享", BrushOf(0x0A, 0x59, 0xF7), new SolidColorBrush(Colors.White));
+        }
+        else
+        {
+            SetShareBadge("已配对 · 待选文件", BrushOf(0x25, 0x63, 0xEB), new SolidColorBrush(Colors.White));
+        }
+
+        // Status message text
+        if (!string.IsNullOrEmpty(_reverseShareNotice))
+        {
+            ReverseShareStatusText.Text = _reverseShareNotice;
+            ReverseShareStatusText.Foreground = _reverseShareNoticeIsError
+                ? BrushOf(0xFF, 0x6B, 0x6B)
+                : SecondaryTextBrush();
+        }
+        else if (shareStatus.IsActive)
+        {
+            ReverseShareStatusText.Text = "分享已就绪。请在已配对的鸿蒙手机进入「接收电脑分享」，点击「查找 Windows 分享」查看并下载。";
+            ReverseShareStatusText.Foreground = SecondaryTextBrush();
+        }
+        else if (!backendSupported)
+        {
+            ReverseShareStatusText.Text = "提示：当前分支尚未合入 DiagnosticsHostService 反向分享接口；可验证本地选文件、确认与清除流程，不会伪造局域网分享成功状态。";
+            ReverseShareStatusText.Foreground = SecondaryTextBrush();
+        }
+        else if (!paired)
+        {
+            ReverseShareStatusText.Text = "当前未配对鸿蒙手机。请先点击上方「生成配对二维码」并在手机端扫码确认，然后再确认分享文件。";
+            ReverseShareStatusText.Foreground = SecondaryTextBrush();
+        }
+        else
+        {
+            ReverseShareStatusText.Text = "已与鸿蒙手机建立当前会话配对。点击「选择文件…」挑选一个要发往手机的文件。";
+            ReverseShareStatusText.Foreground = SecondaryTextBrush();
+        }
+    }
+
+    private void SetShareBadge(string text, SolidColorBrush bg, SolidColorBrush fg)
+    {
+        ReverseShareBadgeBorder.Background = bg;
+        ReverseShareBadgeText.Text = text;
+        ReverseShareBadgeText.Foreground = fg;
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return $"{bytes} B";
+        }
+
+        if (bytes < 1024 * 1024)
+        {
+            return $"{bytes / 1024.0:F1} KB";
+        }
+
+        if (bytes < 1024L * 1024 * 1024)
+        {
+            return $"{bytes / (1024.0 * 1024.0):F2} MB";
+        }
+
+        return $"{bytes / (1024.0 * 1024.0 * 1024.0):F2} GB";
+    }
+
+    private async void OnPickShareFileClick(object sender, RoutedEventArgs e)
+    {
+        if (_shareBusy || _isClosingCleanedUp)
+        {
+            return;
+        }
+
+        _shareBusy = true;
+        RefreshProbeUi();
+        try
+        {
+            var picker = new FileOpenPicker
+            {
+                ViewMode = PickerViewMode.List,
+                SuggestedStartLocation = PickerLocationId.Downloads,
+            };
+            picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+
+            var picked = await picker.PickSingleFileAsync();
+            if (picked is null || string.IsNullOrWhiteSpace(picked.Path))
+            {
+                return;
+            }
+
+            var info = new FileInfo(picked.Path);
+            if (!info.Exists)
+            {
+                _reverseShareNotice = "所选文件不存在或无法访问，请重新选择。";
+                _reverseShareNoticeIsError = true;
+                return;
+            }
+
+            const long maxBytes = 8L * 1024 * 1024 * 1024;
+            if (info.Length > maxBytes)
+            {
+                _reverseShareNotice = "所选文件超过 8 GiB 协议上限，请选择不超过 8 GiB 的单个文件。";
+                _reverseShareNoticeIsError = true;
+                return;
+            }
+
+            _pendingShareFilePath = info.FullName;
+            _pendingShareFileName = info.Name;
+            _pendingShareFileSize = info.Length;
+            _reverseShareNotice = "已选定文件，请核对文件名和大小后点击「确认分享」。";
+            _reverseShareNoticeIsError = false;
+        }
+        catch (Exception ex)
+        {
+            _reverseShareNotice = $"打开文件选择器失败：{ex.Message}";
+            _reverseShareNoticeIsError = true;
+        }
+        finally
+        {
+            _shareBusy = false;
+            RefreshProbeUi();
+        }
+    }
+
+    private async void OnConfirmShareClick(object sender, RoutedEventArgs e)
+    {
+        if (_shareBusy || _isClosingCleanedUp || string.IsNullOrEmpty(_pendingShareFilePath))
+        {
+            return;
+        }
+
+        if (!_diagnostics.IsRunning || _diagnostics.Pairing is null)
+        {
+            _reverseShareNotice = "尚未开启配对连接会话。请先点击「生成配对二维码」与鸿蒙手机完成配对后再确认分享。";
+            _reverseShareNoticeIsError = true;
+            RefreshReverseShareUi();
+            return;
+        }
+
+        if (!_diagnostics.Pairing.IsPaired)
+        {
+            _reverseShareNotice = "当前尚未完成鸿蒙手机配对。请先点击「生成配对二维码」由手机扫码确认配对，再点击「确认分享」。";
+            _reverseShareNoticeIsError = true;
+            RefreshReverseShareUi();
+            return;
+        }
+
+        if (!ReverseShareBridge.IsBackendSupported)
+        {
+            _reverseShareNotice = "当前分支尚未合入 DiagnosticsHostService 反向传输接口（PublishShareAsync），仅完成本地文件选择与确认交互验证，未发布真实局域网分享。";
+            _reverseShareNoticeIsError = true;
+            RefreshReverseShareUi();
+            return;
+        }
+
+        var selectedPath = _pendingShareFilePath;
+        _shareBusy = true;
+        _reverseShareNotice = "正在读取文件并计算 SHA-256 校验值，请稍候…";
+        _reverseShareNoticeIsError = false;
+        RefreshProbeUi();
+        try
+        {
+            var status = await ReverseShareBridge.PublishAsync(_diagnostics, selectedPath);
+            if (status.IsActive)
+            {
+                _pendingShareFilePath = null;
+                _pendingShareFileName = string.Empty;
+                _pendingShareFileSize = 0;
+                _reverseShareNotice = $"「{status.FileName}」已发布分享，等待已配对手机查找并下载。";
+                _reverseShareNoticeIsError = false;
+            }
+            else
+            {
+                _reverseShareNotice = "未能建立活动分享，请检查所选文件后重试。";
+                _reverseShareNoticeIsError = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            _reverseShareNotice = $"无法发布文件分享：{ex.Message}";
+            _reverseShareNoticeIsError = true;
+        }
+        finally
+        {
+            _shareBusy = false;
+            RefreshProbeUi();
+        }
+    }
+
+    private void OnClearPendingShareClick(object sender, RoutedEventArgs e)
+    {
+        if (_shareBusy)
+        {
+            return;
+        }
+
+        _pendingShareFilePath = null;
+        _pendingShareFileName = string.Empty;
+        _pendingShareFileSize = 0;
+        _reverseShareNotice = "已清除待确认的所选文件。";
+        _reverseShareNoticeIsError = false;
+        RefreshReverseShareUi();
+    }
+
+    private async void OnCancelShareClick(object sender, RoutedEventArgs e)
+    {
+        if (_shareBusy || _isClosingCleanedUp)
+        {
+            return;
+        }
+
+        _shareBusy = true;
+        _reverseShareNotice = "正在取消当前分享…";
+        _reverseShareNoticeIsError = false;
+        RefreshProbeUi();
+        try
+        {
+            await ReverseShareBridge.CancelAsync(_diagnostics);
+            _hadActiveShareLastRefresh = false;
+            _reverseShareNotice = "已取消当前文件分享，旧分享已失效，手机端无法继续下载。";
+            _reverseShareNoticeIsError = false;
+        }
+        catch (Exception ex)
+        {
+            _reverseShareNotice = $"取消分享时出现异常：{ex.Message}";
+            _reverseShareNoticeIsError = true;
+        }
+        finally
+        {
+            _shareBusy = false;
+            RefreshProbeUi();
+        }
+    }
+
+    private void OnRefreshShareStatusClick(object sender, RoutedEventArgs e)
+    {
+        if (_shareBusy)
+        {
+            return;
+        }
+
+        _reverseShareNotice = string.Empty;
+        _reverseShareNoticeIsError = false;
+        RefreshProbeUi();
+    }
+
+    private void OnGoToShareWorkspaceClick(object sender, RoutedEventArgs e)
+    {
+        MainNavView.SelectedItem = NavDevicesItem;
     }
 
     private async void OnStartProbeClick(object sender, RoutedEventArgs e)
@@ -563,8 +930,17 @@ public sealed partial class MainWindow : Window
 
     private async void OnStopProbeClick(object sender, RoutedEventArgs e)
     {
+        if (_shareBusy)
+        {
+            return;
+        }
+
         StopProbeButton.IsEnabled = false;
+        StopSessionQuickButton.IsEnabled = false;
         await _diagnostics.StopHostAsync();
+        _hadActiveShareLastRefresh = false;
+        _reverseShareNotice = "连接会话已停止，配对凭证与当前文件分享已一并关闭。";
+        _reverseShareNoticeIsError = false;
         RefreshProbeUi();
     }
 
@@ -647,7 +1023,10 @@ public sealed partial class MainWindow : Window
             if (pairing.IsPaired && _diagnostics.Pairing == pairing)
             {
                 ProbeStatusText.Text = $"手机已配对，正在接收：{_diagnostics.EndpointText}";
+                _reverseShareNotice = string.Empty;
+                _reverseShareNoticeIsError = false;
             }
+            RefreshProbeUi();
         }
         finally
         {
