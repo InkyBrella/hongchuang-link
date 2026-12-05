@@ -13,7 +13,7 @@
 **/.test/
 *.user
 *.hap
-*.app
+harmonyos/**/*.app
 *.exe
 *.cer
 *.csr
@@ -26,3 +26,6 @@
 *.dpapi
 pairing-*.png
 /test-artifacts/
+/AGENTS.md
+/CLAUDE.md
+/protocol/frontend-handoff.md

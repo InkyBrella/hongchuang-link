@@ -4,9 +4,9 @@
 
 | 目录 | 用途 |
 | --- | --- |
-| [harmonyos/](harmonyos/) | 独立 DevEco Studio 工程，包含迁移的 ArkTS 业务逻辑和调试页面。 |
-| [windows/](windows/) | 独立 Visual Studio 工程，包含 C#/.NET 后端、控制台验证程序和集成测试。 |
-| [protocol/](protocol/) | 双端协议、测试样例和前端交接说明。 |
+| [harmonyos/](harmonyos/) | 独立 DevEco Studio 工程，包含 ArkTS 业务逻辑、导航页面和诊断入口。 |
+| [windows/](windows/) | 独立 Visual Studio 工程，包含 WinUI 3 桌面端、C#/.NET 后端、控制台验证程序和集成测试。 |
+| [protocol/](protocol/) | 双端协议说明与机器可读测试样例。 |
 
 ## HarmonyOS
 
@@ -38,4 +38,4 @@ dotnet run --project HongChuangLink.Probe -c Release -- --host 127.0.0.1 --port 
 
 探针在 Windows 本机验证 HTTPS 和 WSS。跨设备联调时，由开发者替换命令中的回环地址为电脑测试网卡地址。探针每次启动生成临时 CA 和服务器证书。从控制台取本次 CA 与公钥 PIN，在手机现有调试页验证。`Ctrl+C` 停止探针。
 
-Windows 产品界面采用 WinUI 3 + XAML，由 Gemini 接入。当前可从 [M0 协议说明](protocol/README.md)复现连接演示，并查看[前端交接](protocol/frontend-handoff.md)和[路线图](docs/roadmap.md)中的兼容和进度记录。
+Windows 桌面端采用 WinUI 3 + XAML（位于 [windows/HongChuangLink.App](windows/HongChuangLink.App/)）。当前可从 [M0 协议说明](protocol/README.md)复现连接演示，并在[路线图](docs/roadmap.md)查看兼容和进度记录。

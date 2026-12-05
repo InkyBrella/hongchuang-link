@@ -1,6 +1,6 @@
 # 鸿窗互联开发路线图
 
-以同一 Git 仓库管理两个独立工程。HarmonyOS 端迁移已有 ArkTS 业务，Windows 端使用 C#/.NET 后端和 WinUI 3 + XAML 前端。现有手机调试页随工程迁移，由 Gemini 接手产品界面。旧 File-Transfer 工作区作为迁移前的参考。
+以同一 Git 仓库管理两个独立工程。HarmonyOS 端迁移已有 ArkTS 业务并构建产品界面，Windows 端使用 C#/.NET 后端和 WinUI 3 + XAML 前端。现有手机调试页随工程保留在开发诊断入口中。旧 File-Transfer 工作区作为迁移前的参考。
 
 ## 连接体验
 
@@ -24,7 +24,7 @@
 ## M0 后端任务清单
 
 - [x] 双端独立构建，Windows 回环 HTTPS/WSS 与合成 H.264 解码。
-- [x] 交付 Gemini 诊断命令、状态、错误码和合成夹具。
+- [x] 交付前端诊断命令、状态、错误码和合成夹具。
 - [x] Windows 探针提供错误 IP SAN 测试入口，保留正确证书的默认用法。
 - [x] Windows 探针显示合成 WSS 消息的收件回执。Windows Release 回环通过，API 24 模拟器用独立 HAP 经 HDC 反向转发，用正确证书完成 HTTPS 健康检查和 WSS 回显，Windows 控制台显示回执。API 26 真机未连接，实体机和证书错误路径仍按下一项验收。
 - [ ] API 24 模拟器及 API 26 真机分别验证 HTTPS/WSS 的正确 CA、错误 CA、错误 IP SAN，以及 HTTPS 信任参数改变后的行为。
@@ -38,8 +38,10 @@
 - Windows 使用 Windows 11 23H2 和 .NET SDK 10.0.404。Release 构建零警告。回环集成测试覆盖 HTTPS 健康检查、HTTPS/WSS 拒绝错误 CA 与 IP SAN、分片回显、4096 字节上限、二进制拒绝和带空闲连接的宿主关闭。
 - Windows 本机补测了探针 CLI 的默认 IP SAN、显式 IP SAN 不匹配及无效参数。使用探针输出的受信任 CA 时，默认地址返回 HTTP 200，地址与 IP SAN 不匹配时客户端拒绝证书。
 - Windows 本机的 Media Foundation H.264 原型已通过。系统解码器输出两帧 64×64 NV12，测试核对帧数、尺寸和红蓝像素。缺少 SPS/PPS 的样本失败，随后可创建新解码器继续解码。测试输入是合成 Annex B 码流，手机采集和媒体传输待联调。
+- Windows M0 WinUI 3 前端（`windows/HongChuangLink.App`，Windows App SDK 1.8 无包模式）已在本机 Windows 11 验收：Release 构建零警告，含「设备 / 传输 / 收件箱 / 设置」侧边导航、五种假数据场景切换、带倒计时与过期刷新状态的配对二维码弹窗、保持比例并支持 Esc 退出全屏与结束清屏的独立投屏窗口（`ScreenShareWindow`），以及按生命周期顺序启停释放 `ProbeIdentity` + `ProbeHost` 的内嵌 Kestrel 诊断宿主（本机 HTTPS `/v1/health` 自检返回 200）。本机系统默认 PATH 指向 .NET 8 Runtime，直接运行编译产物时需设置 `DOTNET_ROOT` 指向本机 .NET 10 SDK/Runtime 目录。
 - API 24 模拟器可安装和启动独立测试包。测试包使用专用包名，避免覆盖模拟器里已有的签名版。
 - API 24 模拟器 PasteButton 实测通过：使用 DevEco API 26 SDK、API 24 target 配置构建独立 HAP，安装成功。先写入 39 个字符的纯文本，再点击系统 PasteButton，回调成功并读取到 39 个字符。构建提示 getData 所需的 ohos.permission.READ_PASTEBOARD，但本次用户点击流程读取成功。Mate 60 Pro API 26 未连接，真机及空/非文本错误分支待测。
+- HarmonyOS M0 前端原型已在 API 24 模拟器验收：`Navigation` + `NavPathStack` 承载「设备 / 传输」双底部标签、五种假数据场景切换、扫码确认页、含系统 `PasteButton` 的发送确认页（初始草稿为空，点击授权后生成预览）、投屏状态页与顶部共享状态条、设置与隐私页；原有联调页完整保留在「开发诊断」入口，经 HDC 反向转发连接本机 `HongChuangLink.Probe` 验证探针可用。真机 UI 与 `PasteButton` 实板读取接线待联调。
 - API 24 模拟器通过 HDC 反向转发访问 Windows 探针。Network Kit WSS 用正确 CA 收到回显，用另一 CA 连接失败。HTTPS 在新端点首先使用错误 CA 时返回 2300060，改用正确 CA 和 PIN 后返回 200。在同一进程内成功请求后再换错误 CA 仍返回 200，设置 `Connection: close` 也复现。HTTPS 复用后的信任验证和移动端错误 IP SAN 待查。
 - 实体机目标为 Mate 60 Pro，之前的 File-Transfer 调试包在 HarmonyOS 7.0.0.111（API 26）安装。迁移后的双端真机 HTTPS/WSS 验收、屏幕采集以及手机码流解码待完成。之前的 WLAN 使用两个不同的 IPv4 /22 网段，TLS 路由可达，仍需在目标同网段场景复测。
 - 旧版 Go 服务的文件传输结果属于迁移前基线。C# 配对、持久化、授权与传输等待 M1 实现和复验。
