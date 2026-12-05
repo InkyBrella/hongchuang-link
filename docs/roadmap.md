@@ -29,7 +29,8 @@
 - [x] Windows 探针显示合成 WSS 消息的收件回执。Windows Release 回环通过，API 24 模拟器用独立 HAP 经 HDC 反向转发，用正确证书完成 HTTPS 健康检查和 WSS 回显，Windows 控制台显示回执。API 26 真机未连接，实体机和证书错误路径仍按下一项验收。
 - [ ] API 24 模拟器及 API 26 真机分别验证 HTTPS/WSS 的正确 CA、错误 CA、错误 IP SAN，以及 HTTPS 信任参数改变后的行为。
 - [ ] 真机授权原生采集，Windows 解码手机码流。分别记录切应用、拒绝和系统停止结果。
-- [ ] 执行独立 PasteButton 验证，分别记录 API 24 模拟器与 API 26 真机的点击读取行为。
+- [x] 执行 API 24 模拟器独立 PasteButton 点击读取验证。
+- [ ] 执行 API 26 真机独立 PasteButton 授权与点击读取验证。
 
 ## M0 环境和进度
 
@@ -38,6 +39,7 @@
 - Windows 本机补测了探针 CLI 的默认 IP SAN、显式 IP SAN 不匹配及无效参数。使用探针输出的受信任 CA 时，默认地址返回 HTTP 200，地址与 IP SAN 不匹配时客户端拒绝证书。
 - Windows 本机的 Media Foundation H.264 原型已通过。系统解码器输出两帧 64×64 NV12，测试核对帧数、尺寸和红蓝像素。缺少 SPS/PPS 的样本失败，随后可创建新解码器继续解码。测试输入是合成 Annex B 码流，手机采集和媒体传输待联调。
 - API 24 模拟器可安装和启动独立测试包。测试包使用专用包名，避免覆盖模拟器里已有的签名版。
+- API 24 模拟器 PasteButton 实测通过：使用 DevEco API 26 SDK、API 24 target 配置构建独立 HAP，安装成功。先写入 39 个字符的纯文本，再点击系统 PasteButton，回调成功并读取到 39 个字符。构建提示 getData 所需的 ohos.permission.READ_PASTEBOARD，但本次用户点击流程读取成功。Mate 60 Pro API 26 未连接，真机及空/非文本错误分支待测。
 - API 24 模拟器通过 HDC 反向转发访问 Windows 探针。Network Kit WSS 用正确 CA 收到回显，用另一 CA 连接失败。HTTPS 在新端点首先使用错误 CA 时返回 2300060，改用正确 CA 和 PIN 后返回 200。在同一进程内成功请求后再换错误 CA 仍返回 200，设置 `Connection: close` 也复现。HTTPS 复用后的信任验证和移动端错误 IP SAN 待查。
 - 实体机目标为 Mate 60 Pro，之前的 File-Transfer 调试包在 HarmonyOS 7.0.0.111（API 26）安装。迁移后的双端真机 HTTPS/WSS 验收、屏幕采集以及手机码流解码待完成。之前的 WLAN 使用两个不同的 IPv4 /22 网段，TLS 路由可达，仍需在目标同网段场景复测。
 - 旧版 Go 服务的文件传输结果属于迁移前基线。C# 配对、持久化、授权与传输等待 M1 实现和复验。
