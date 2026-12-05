@@ -51,10 +51,9 @@
 
 ### 当前未解决
 
-- 本轮范围内无需修改 ArkTS 下载业务，现有 `DownloadConnection.ets` 与 `DownloadTask.ets` 已实现发现、重新核对 offer、分块落盘及最终 SHA-256 校验；本轮 HAP 编译通过，但没有为真机签名安装。
-- nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）反向下载已验收。API 24 模拟器反向下载仍待验收。
+- 现有 `DownloadConnection.ets` 与 `DownloadTask.ets` 已实现发现、重新核对 offer、分块落盘及最终 SHA-256 校验。本分支 HAP 编译通过，nova 14 Ultra 使用已安装的正式客户端调试包完成联调。
+- nova 14 Ultra（MRT-AL10 / API 26 / HarmonyOS 7.0.0.111）和 API 24 模拟器的反向下载均已验收。API 24 模拟器的正式客户端扫码/设备授权 UI 与手机上传兼容性仍待复测。
 - WinUI 页面尚未接入本轮提供的服务调用；按任务约束，本轮未修改 XAML、`MainWindow`、产品页面或 `DownloadPanel`。
-- 本轮变更将作为 `codex/m1-reverse-backend` 上的单功能提交，不推送或合并 `main`。
 
 ### 2026-12-05 nova 14 Ultra 联调准备
 
@@ -65,10 +64,21 @@
 - [x] 在文件保存选择器中将文件保存到 Download；使用 HDC 对设备落盘文件执行 `stat` 和 `sha256sum`，文件大小为 `1,048,713`，SHA-256 与 Windows 源文件及 offer 元数据完全一致。Windows 与手机使用同一 `/22` WLAN 子网，本次为直接 WLAN 联调。
 - 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe list targets`、`hdc shell param get const.product.model`、`hdc shell param get const.ohos.apiversion`、`hdc shell param get const.product.software.version`、`hdc shell ifconfig wlan0`、`hdc shell bm dump -n com.example.HWtransfer`、`hdc shell aa start -a EntryAbility -b com.example.HWtransfer`、`hdc shell uitest uiInput click 636 795`。
 - 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe -t 5KTUT25514009184 shell uitest dumpLayout`、`uitest uiInput click`、`shell stat /storage/media/100/local/files/Docs/Download/m1-reverse-fixture.bin`、`shell sha256sum /storage/media/100/local/files/Docs/Download/m1-reverse-fixture.bin`。
-- 未解决项：API 24 模拟器 M1 反向下载仍待验收。测试用 CA、配对凭证及源文件仍在 Git 外。
-- 下一步：为 API 24 模拟器准备可达 Windows WLAN 的网络路径，完成配对、分享发现、分块下载、保存和 SHA-256 核对。
+
+### 2026-12-05 API 24 模拟器反向下载验收
+
+- [x] HDC 识别 `127.0.0.1:5555` 为 API 24 `emulator`；模拟器可访问 Windows WLAN 地址 `100.68.6.81`。
+- [x] 启动 Git 外的临时 Windows 宿主，监听 `100.68.6.81:8444` 并生成一次性邀请和 1,048,713 字节测试文件。使用独立 API 24 调试 HAP（`com.example.hongchuanglink.reversefixture`），经 HDC 将邀请放入应用私有 `filesDir` 后启动。测试 HAP 调用仓库现有配对、凭证保存、offer 下载和 SHA-256 校验业务代码。
+- [x] HAP `hilog` 输出 `PASS bytes=1048713 sha256=2da6a10998237f60868ff8b625ad85f72bc80d84211f0bb8f1722133511cf5bc`。将模拟器 `download.part` 拉回本机临时目录后，文件长度为 1,048,713，`Get-FileHash -Algorithm SHA256` 与 Windows 源文件一致。
+- [x] 测试结束后停止临时宿主并清除模拟器测试邀请、下载文件和配对凭证。测试 HAP、宿主工程和测试数据均未进入 Git。
+- 实际命令：`D:\DevEco Studio\sdk\default\openharmony\toolchains\hdc.exe list targets`、`hdc -t 127.0.0.1:5555 shell param get const.ohos.apiversion`、`hdc -t 127.0.0.1:5555 shell ping -c 1 -W 2 100.68.6.81`、`hdc -t 127.0.0.1:5555 file send -b com.example.hongchuanglink.reversefixture <临时邀请文件> ./data/storage/el2/base/haps/entry/files/hcl-invite.json`、`hdc -t 127.0.0.1:5555 shell hilog -x -T HclReverse24`、`hdc -t 127.0.0.1:5555 file recv -b com.example.hongchuanglink.reversefixture ./data/storage/el2/base/haps/entry/files/download.part <临时回拉文件>`、`Get-FileHash -Algorithm SHA256`。
+- 实际命令：`hdc -t 127.0.0.1:5555 shell bm clean -d -n com.example.hongchuanglink.reversefixture` 清除独立测试包数据。
+- 实际命令：`D:\dotnet\dotnet.exe build windows/HongChuangLink.slnx -c Release` 和 `D:\dotnet\dotnet.exe run --project windows/HongChuangLink.Tests -c Release --no-build`。
+- 结果：Windows Release 全解方案构建成功，0 警告、0 错误。全量集成测试中 HTTPS/WSS、可恢复上传、配对/反向下载和 H.264 四组全部通过。
+- 未解决项：WinUI 页面接线和更广的 M1 配对、撤销及故障恢复验收仍未完成。
+- 下一步：WinUI 前端接入 `DiagnosticsHostService` 发布、取消和状态读取 API 后，在 nova 14 Ultra 上验收实际页面触发的 Windows → HarmonyOS 下载闭环。
 
 ### 下一步
 
-1. 在 API 24 模拟器执行配对后发现、分块接收和 SHA-256 校验联调，并单独记录结果。
-2. WinUI 前端调用已交付的 `DiagnosticsHostService` 发布、取消和状态读取接口，再进行端到端 WLAN 验收。
+1. WinUI 前端调用已交付的 `DiagnosticsHostService` 发布、取消和状态读取接口，在 nova 14 Ultra 上验收页面触发的端到端 WLAN 下载。
+2. 在 API 24 模拟器复测正式客户端扫码、设备授权和手机上传。
