@@ -13,7 +13,7 @@
 **/.test/
 *.user
 *.hap
-*.app
+harmonyos/**/*.app
 *.exe
 *.cer
 *.csr

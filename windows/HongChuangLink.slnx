@@ -1,4 +1,5 @@
 <Solution>
+  <Project Path="HongChuangLink.App/HongChuangLink.App.csproj" />
   <Project Path="HongChuangLink.Core/HongChuangLink.Core.csproj" />
   <Project Path="HongChuangLink.Host/HongChuangLink.Host.csproj" />
   <Project Path="HongChuangLink.Media/HongChuangLink.Media.csproj" />
