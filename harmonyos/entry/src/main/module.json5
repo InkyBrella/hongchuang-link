@@ -2,6 +2,7 @@
   "module": {
     "name": "entry",
     "type": "entry",
+    "description": "$string:module_desc",
     "mainElement": "EntryAbility",
     "deviceTypes": ["phone"],
     "deliveryWithInstall": true,
@@ -12,13 +13,16 @@
       {
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
-        "startWindowIcon": "$media:app_icon",
+        "description": "$string:EntryAbility_desc",
+        "icon": "$media:layered_image",
+        "label": "$string:EntryAbility_label",
+        "startWindowIcon": "$media:startIcon",
         "startWindowBackground": "$color:start_window_background",
         "exported": true,
         "skills": [
           {
             "entities": ["entity.system.home"],
-            "actions": ["ohos.want.action.home"]
+            "actions": ["ohos.want.action.home", "action.system.home"]
           }
         ]
       }

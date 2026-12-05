@@ -304,6 +304,11 @@ struct Index {
     Navigation(this.navStack) {
       Column({ space: 8 }) {
         Row({ space: 8 }) {
+          Image($r('app.media.app_icon'))
+            .width(28)
+            .height(28)
+            .objectFit(ImageFit.Contain)
+            .draggable(false)
           Text('鸿窗互联')
             .fontSize(22)
             .fontWeight(FontWeight.Bold)
