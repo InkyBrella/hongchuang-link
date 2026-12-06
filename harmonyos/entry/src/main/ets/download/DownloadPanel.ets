@@ -27,6 +27,7 @@ export struct DownloadPanel {
   @State private draft: DownloadDraft | undefined = undefined;
   @State private offer: DownloadOffer | undefined = undefined;
   @State private status: string = '';
+  @State private statusKind: 'info' | 'warning' | 'success' = 'info';
   @State private savedBytes: number = 0;
   @State private verified: boolean = false;
   @State private loading: boolean = true;
@@ -68,23 +69,44 @@ export struct DownloadPanel {
     this.draft = undefined;
     this.offer = undefined;
     this.status = '';
+    this.statusKind = 'info';
     this.savedBytes = 0;
     this.verified = false;
     this.cancelling = false;
+  }
+
+  private notifyWarning(msg: string): void {
+    this.status = msg;
+    this.statusKind = 'warning';
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: msg, duration: 2500 });
+    } catch (_) {}
   }
 
   private async findShare(): Promise<void> {
     if (this.blocked || this.working || this.loading || this.draft !== undefined) {
       return;
     }
+    const previousFileName: string = this.offer !== undefined ? this.offer.fileName : '';
     this.working = true;
     this.status = '正在查找 Windows 分享…';
+    this.statusKind = 'info';
     this.offer = undefined;
     try {
       this.offer = await findDownloadOffer(this.deviceId);
-      this.status = this.offer === undefined ? 'Windows 暂无可下载的分享。' : '';
+      if (this.offer === undefined) {
+        if (previousFileName.length > 0) {
+          this.notifyWarning(`分享已失效：「${previousFileName}」已被电脑端取消，请等待电脑重新分享后再试。`);
+        } else {
+          this.status = 'Windows 暂无可下载的分享。';
+          this.statusKind = 'info';
+        }
+      } else {
+        this.status = '';
+      }
     } catch (error) {
       this.status = (error as Error).message || '暂时无法查找分享。';
+      this.statusKind = 'warning';
     } finally {
       this.working = false;
     }
@@ -112,23 +134,38 @@ export struct DownloadPanel {
         await clearDownload(context);
         this.reset();
         this.status = '已取消下载。';
+        this.statusKind = 'info';
       } else {
         this.verified = true;
+        this.statusKind = 'success';
         this.status = 'SHA-256 校验通过。请选择保存位置。';
       }
     } catch (error) {
-      if (control.cancelled || error instanceof OfferChangedError) {
+      if (!control.cancelled && error instanceof OfferChangedError) {
         try {
           await clearDownload(context);
           this.reset();
-          this.status = control.cancelled ? '已取消下载。' : (error as Error).message;
+          this.notifyWarning(`分享已失效：「${offer.fileName}」已被电脑端取消或更换，请重新查找分享。`);
         } catch (_) {
           this.status = '暂时无法清理下载任务，请重试取消。';
+          this.statusKind = 'warning';
+        }
+      } else if (control.cancelled) {
+        try {
+          await clearDownload(context);
+          this.reset();
+          this.status = '已取消下载。';
+          this.statusKind = 'info';
+        } catch (_) {
+          this.status = '暂时无法清理下载任务，请重试取消。';
+          this.statusKind = 'warning';
         }
       } else if ((error as BusinessError).code === noSpaceLeftCode) {
         this.status = '手机存储空间不足。释放空间后可继续下载。';
+        this.statusKind = 'warning';
       } else {
         this.status = (error as Error).message || '下载中断，可继续下载。';
+        this.statusKind = 'warning';
       }
     } finally {
       this.control = undefined;
@@ -185,9 +222,11 @@ export struct DownloadPanel {
       await clearDownload(context);
       this.reset();
       this.status = '已保存文件。';
+      this.statusKind = 'success';
     } catch (error) {
       this.status = (error as BusinessError).code === noSpaceLeftCode
         ? '保存位置空间不足，请释放空间或选择其他位置。' : '保存未完成，请检查保存位置后重试。';
+      this.statusKind = 'warning';
     } finally {
       this.working = false;
     }
@@ -283,10 +322,23 @@ export struct DownloadPanel {
         }
       }
       if (this.status.length > 0) {
-        Text(this.status)
-          .id('download-status')
-          .fontSize(13)
-          .fontColor('#182431')
+        Column() {
+          Text(this.status)
+            .id('download-status')
+            .fontSize(this.statusKind === 'info' ? 13 : 14)
+            .fontWeight(this.statusKind === 'info' ? FontWeight.Normal : FontWeight.Medium)
+            .fontColor(this.statusKind === 'warning' ? '#D93026'
+              : (this.statusKind === 'success' ? '#15803D' : '#465367'))
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding(12)
+        .borderRadius(8)
+        .backgroundColor(this.statusKind === 'warning' ? '#FFF2F0'
+          : (this.statusKind === 'success' ? '#F0FDF4' : '#F5F7FB'))
+        .border(this.statusKind === 'warning' ? { width: 1, color: '#FFCCC7' }
+          : (this.statusKind === 'success' ? { width: 1, color: '#BBF7D0' }
+            : { width: 0, color: '#00000000' }))
       }
     }
     .width('100%')
