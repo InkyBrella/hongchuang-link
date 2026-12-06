@@ -32,6 +32,11 @@ public sealed class ShareStore : IDisposable
     private ShareEntry? _active;
     private bool _disposed;
 
+    /// <summary>
+    /// Raised after a publish or cancel operation. Receives the resulting public status.
+    /// </summary>
+    public event Action<ShareStatus>? Changed;
+
     public ShareStatus GetStatus()
     {
         lock (_stateGate)
@@ -84,6 +89,7 @@ public sealed class ShareStore : IDisposable
     {
         var staged = await PrepareAsync(selectedFilePath, cancellationToken);
         await _operations.WaitAsync(cancellationToken);
+        ShareStatus result;
         try
         {
             lock (_stateGate)
@@ -95,18 +101,22 @@ public sealed class ShareStore : IDisposable
                 }
 
                 _active = staged;
-                return ShareStatus.Active(staged.Offer);
+                result = ShareStatus.Active(staged.Offer);
             }
         }
         finally
         {
             _operations.Release();
         }
+
+        NotifyChanged(result);
+        return result;
     }
 
     public async Task<ShareStatus> CancelAsync(CancellationToken cancellationToken = default)
     {
         await _operations.WaitAsync(cancellationToken);
+        ShareStatus result;
         try
         {
             lock (_stateGate)
@@ -116,12 +126,27 @@ public sealed class ShareStore : IDisposable
                     RetireLocked(active);
                 }
 
-                return ShareStatus.None;
+                result = ShareStatus.None;
             }
         }
         finally
         {
             _operations.Release();
+        }
+
+        NotifyChanged(result);
+        return result;
+    }
+
+    private void NotifyChanged(ShareStatus status)
+    {
+        try
+        {
+            Changed?.Invoke(status);
+        }
+        catch (Exception)
+        {
+            // Observers must not break share bookkeeping.
         }
     }
 

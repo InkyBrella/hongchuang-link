@@ -1,27 +1,233 @@
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace HongChuangLink.Core;
 
 public sealed class ProbeIdentity : IDisposable
 {
-    private ProbeIdentity(X509Certificate2 authority, X509Certificate2 serverCertificate)
+    private ProbeIdentity(X509Certificate2 authority, X509Certificate2 serverCertificate, string serverId)
     {
         Authority = authority;
         ServerCertificate = serverCertificate;
+        ServerId = serverId;
     }
 
     public X509Certificate2 Authority { get; }
     public X509Certificate2 ServerCertificate { get; }
+    public string ServerId { get; }
     public string CaDerBase64 => Convert.ToBase64String(Authority.RawData);
 
     public string ServerPublicKeyPin =>
         Convert.ToBase64String(SHA256.HashData(ServerCertificate.PublicKey.ExportSubjectPublicKeyInfo()));
 
-    public static ProbeIdentity Create(IPAddress certificateAddress) => Create(certificateAddress, compact: false);
+    public static ProbeIdentity Create(IPAddress certificateAddress) =>
+        Create(certificateAddress, compact: false);
 
-    public static ProbeIdentity CreateForPairing(IPAddress certificateAddress) => Create(certificateAddress, compact: true);
+    public static ProbeIdentity CreateForPairing(IPAddress certificateAddress) =>
+        Create(certificateAddress, compact: true);
+
+    /// <summary>
+    /// Loads (or first-time creates) a long-lived ECDSA P-256 root CA and stable server identifier from
+    /// <paramref name="stateDirectory"/>, then issues a short-lived server certificate carrying the current
+    /// <paramref name="address"/> as an IP SAN. Paired clients keep trusting the same CA across host restarts,
+    /// port changes, and IP changes (once they refresh the address).
+    /// </summary>
+    public static ProbeIdentity CreateOrLoadPersistent(IPAddress address, string stateDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(stateDirectory))
+        {
+            throw new ArgumentException("A state directory is required.", nameof(stateDirectory));
+        }
+
+        var root = Path.GetFullPath(stateDirectory);
+        var identityRoot = Path.Combine(root, "identity");
+        Directory.CreateDirectory(identityRoot);
+
+        var authority = LoadOrCreateAuthority(Path.Combine(identityRoot, "ca.pfx.enc"));
+        try
+        {
+            var serverId = LoadOrCreateServerId(Path.Combine(identityRoot, "server-id.txt"));
+            var serverKey = LoadOrCreateServerKey(Path.Combine(identityRoot, "server-key.enc"));
+            X509Certificate2 server;
+            try
+            {
+                server = IssueServerCertificate(authority, serverKey, address);
+            }
+            finally
+            {
+                serverKey.Dispose();
+            }
+
+            try
+            {
+                return new ProbeIdentity(authority, server, serverId);
+            }
+            catch
+            {
+                server.Dispose();
+                throw;
+            }
+        }
+        catch
+        {
+            authority.Dispose();
+            throw;
+        }
+    }
+
+    private static ECDsa LoadOrCreateServerKey(string path)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                var protectedBytes = File.ReadAllBytes(path);
+                var pkcs8 = Dpapi.Unprotect(protectedBytes);
+                try
+                {
+                    var key = ECDsa.Create();
+                    key.ImportPkcs8PrivateKey(pkcs8, out _);
+                    return key;
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(pkcs8);
+                }
+            }
+            catch (Exception error) when (error is IOException or CryptographicException or UnauthorizedAccessException)
+            {
+                // Regenerate a fresh server key if the persisted one is unusable.
+            }
+        }
+
+        var created = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        try
+        {
+            var pkcs8 = created.ExportPkcs8PrivateKey();
+            try
+            {
+                var encrypted = Dpapi.Protect(pkcs8);
+                var temporary = path + ".tmp";
+                File.WriteAllBytes(temporary, encrypted);
+                File.Move(temporary, path, true);
+                CryptographicOperations.ZeroMemory(encrypted);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pkcs8);
+            }
+
+            return created;
+        }
+        catch
+        {
+            created.Dispose();
+            throw;
+        }
+    }
+
+    private static X509Certificate2 LoadOrCreateAuthority(string path)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                var protectedBytes = File.ReadAllBytes(path);
+                var pfx = Dpapi.Unprotect(protectedBytes);
+                try
+                {
+                    return X509CertificateLoader.LoadPkcs12(pfx, string.Empty, X509KeyStorageFlags.Exportable);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(pfx);
+                }
+            }
+            catch (Exception error) when (error is IOException or CryptographicException or UnauthorizedAccessException)
+            {
+                // Fall through to regenerate a fresh authority if the persisted key is unusable.
+            }
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        using var authorityEc = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=HongChuang-Link Root CA", authorityEc, HashAlgorithmName.SHA256);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, critical: true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, critical: false));
+        using var selfSigned = request.CreateSelfSigned(now.AddMinutes(-5), now.AddYears(20));
+
+        // The PFX carries an empty password; DPAPI protects it at rest.
+        var plainPfx = selfSigned.Export(X509ContentType.Pfx, string.Empty);
+        try
+        {
+            var encrypted = Dpapi.Protect(plainPfx);
+            var temporary = path + ".tmp";
+            File.WriteAllBytes(temporary, encrypted);
+            File.Move(temporary, path, true);
+            CryptographicOperations.ZeroMemory(encrypted);
+            return X509CertificateLoader.LoadPkcs12(plainPfx, string.Empty, X509KeyStorageFlags.Exportable);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plainPfx);
+        }
+    }
+
+    private static string LoadOrCreateServerId(string path)
+    {
+        if (File.Exists(path))
+        {
+            var existing = File.ReadAllText(path).Trim();
+            if (existing.Length is > 0 and <= 128)
+            {
+                return existing;
+            }
+        }
+
+        var serverId = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        File.WriteAllText(path, serverId, Encoding.UTF8);
+        return serverId;
+    }
+
+    private static X509Certificate2 IssueServerCertificate(X509Certificate2 authority, ECDsa serverKey,
+        IPAddress address)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var serverRequest = new CertificateRequest($"CN={address}", serverKey, HashAlgorithmName.SHA256);
+        serverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        serverRequest.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+        serverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            new OidCollection { new("1.3.6.1.5.5.7.3.1") }, critical: false));
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(address);
+        serverRequest.CertificateExtensions.Add(names.Build());
+
+        var serial = RandomNumberGenerator.GetBytes(16);
+        using var server = serverRequest.Create(authority, now.AddMinutes(-5), now.AddHours(12), serial);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return server.CopyWithPrivateKey(serverKey);
+        }
+
+        using var withKey = server.CopyWithPrivateKey(serverKey);
+        var password = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var pfx = withKey.Export(X509ContentType.Pfx, password);
+        try
+        {
+            return X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pfx);
+        }
+    }
 
     private static ProbeIdentity Create(IPAddress certificateAddress, bool compact)
     {
@@ -57,10 +263,12 @@ public sealed class ProbeIdentity : IDisposable
 
         using var server = serverRequest.Create(authority, now.AddMinutes(-5), now.AddHours(12),
             RandomNumberGenerator.GetBytes(16));
+        var serverId = Convert.ToBase64String(RandomNumberGenerator.GetBytes(16))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
         if (!OperatingSystem.IsWindows())
         {
             return new ProbeIdentity(X509CertificateLoader.LoadCertificate(authority.RawData),
-                serverEc is not null ? server.CopyWithPrivateKey(serverEc) : server.CopyWithPrivateKey(serverRsa!));
+                serverEc is not null ? server.CopyWithPrivateKey(serverEc) : server.CopyWithPrivateKey(serverRsa!), serverId);
         }
 
         // Schannel needs a key container during the handshake. The imported key is tied to certificate disposal.
@@ -70,7 +278,7 @@ public sealed class ProbeIdentity : IDisposable
         try
         {
             return new ProbeIdentity(X509CertificateLoader.LoadCertificate(authority.RawData),
-                X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet));
+                X509CertificateLoader.LoadPkcs12(pfx, password, X509KeyStorageFlags.UserKeySet), serverId);
         }
         finally
         {

@@ -15,8 +15,14 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     private ProbeIdentity? _identity;
     private WebApplication? _app;
     private ShareStore? _shareStore;
+    private DeviceStore? _deviceStore;
+    private PairRequestStore? _pairRequests;
+    private ControlChannelHub? _control;
+    private LanDiscoveryService? _discovery;
     private IPAddress? _boundAddress;
     private int _boundPort;
+    private string _deviceName = "Windows 电脑";
+    private string _stateDirectory = DefaultStateDirectory();
 
     public bool IsRunning => _app is not null;
     public string EndpointText { get; private set; } = "未启动";
@@ -24,6 +30,49 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     public string ServerPublicKeyPin { get; private set; } = string.Empty;
     public string StatusMessage { get; private set; } = "M0 诊断宿主未运行。可按需启动以供手机开发诊断页联调。";
     public PairingSession? Pairing { get; private set; }
+
+    /// <summary>
+    /// True when the persistent pairing host is running and at least one authorized device (durable or this
+    /// session) can act on shared offers and control connections.
+    /// </summary>
+    public bool HasAuthorizedPairedDevice =>
+        _app is not null && (_deviceStore is { HasAnyDevice: true } || Pairing is { IsPaired: true });
+
+    public bool AutoScanEnabled => ReadDeviceStore(store => store.AutoScanEnabled, true);
+
+    public string AutoConnectMode => ReadDeviceStore(store => store.AutoConnectMode, DeviceStore.ModeDefaultOnly);
+
+    public event Action? DevicesStateChanged;
+
+    /// <summary>
+    /// Overrides the durable state directory (used by tests). Must be set before <see cref="StartAsync"/>.
+    /// </summary>
+    public string StateDirectory
+    {
+        get => _stateDirectory;
+        set
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                _stateDirectory = value;
+            }
+        }
+    }
+
+    public string DeviceName
+    {
+        get => _deviceName;
+        set
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                _deviceName = value.Trim();
+            }
+        }
+    }
+
+    public static string DefaultStateDirectory() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HongChuangLink");
 
     public static IReadOnlyList<string> GetCandidateIpv4Addresses()
     {
@@ -79,36 +128,82 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
             ProbeIdentity? identity = null;
             WebApplication? app = null;
             ShareStore? shareStore = null;
+            DeviceStore? deviceStore = null;
+            PairRequestStore? pairRequests = null;
+            ControlChannelHub? control = null;
+            LanDiscoveryService? discovery = null;
             try
             {
                 var pairing = receiveRoot is null ? null : new PairingSession();
-                identity = pairing is null ? ProbeIdentity.Create(address) : ProbeIdentity.CreateForPairing(address);
-                shareStore = pairing is null ? null : new ShareStore();
-                app = pairing is null
-                    ? ProbeHost.Build(address, port, identity.ServerCertificate)
-                    : ProbeHost.BuildForPairing(address, port, identity.ServerCertificate, pairing, receiveRoot!, shareStore);
+                if (pairing is null)
+                {
+                    identity = ProbeIdentity.Create(address);
+                    app = ProbeHost.Build(address, port, identity.ServerCertificate);
+                }
+                else
+                {
+                    var storageRoot = Path.GetFullPath(receiveRoot!);
+                    Directory.CreateDirectory(storageRoot);
+                    identity = ProbeIdentity.CreateOrLoadPersistent(address, _stateDirectory);
+                    deviceStore = new DeviceStore(_stateDirectory);
+                    pairRequests = new PairRequestStore();
+                    control = new ControlChannelHub();
+                    shareStore = new ShareStore();
+                    var newApp = ProbeHost.BuildForPersistent(address, port, new HostContext
+                    {
+                        Identity = identity,
+                        DeviceName = _deviceName,
+                        Devices = deviceStore,
+                        PairRequests = pairRequests,
+                        Control = control,
+                        Shares = shareStore,
+                        StorageRoot = storageRoot,
+                        Pairing = pairing
+                    });
+                    discovery = new LanDiscoveryService(identity.ServerId, _deviceName, port,
+                        () => deviceStore?.AutoScanEnabled ?? false,
+                        () => deviceStore?.GetDevices().Where(d => !string.IsNullOrEmpty(d.LastKnownIp))
+                            .Select(d => d.LastKnownIp!).Distinct().ToArray() ?? [],
+                        () => deviceStore?.GetDevices().Select(d => d.DeviceId).ToArray() ?? []);
+                    control.StateChanged += RaiseDevicesStateChanged;
+                    deviceStore.StateChanged += RaiseDevicesStateChanged;
+                    discovery.Start();
+                    app = newApp;
+                }
+
                 await app.StartAsync();
                 _identity = identity;
                 _app = app;
                 _shareStore = shareStore;
+                _deviceStore = deviceStore;
+                _pairRequests = pairRequests;
+                _control = control;
+                _discovery = discovery;
                 Pairing = pairing;
                 _boundAddress = address;
                 _boundPort = port;
                 EndpointText = $"https://{address}:{port}";
                 CaDerBase64 = identity.CaDerBase64;
                 ServerPublicKeyPin = identity.ServerPublicKeyPin;
-                StatusMessage = pairing is null ? $"Kestrel 诊断宿主监听中：{EndpointText}" : $"文件接收会话：{EndpointText}";
+                StatusMessage = pairing is null ? $"Kestrel 诊断宿主监听中：{EndpointText}" :
+                    HasAuthorizedPairedDevice
+                        ? $"文件接收会话：{EndpointText}（已恢复已配对设备）"
+                        : $"文件接收会话：{EndpointText}（等待配对）";
+                RaiseDevicesStateChanged();
                 return true;
             }
             catch (Exception ex)
             {
+                discovery?.Dispose();
+                shareStore?.Dispose();
+                deviceStore?.Dispose();
+                control?.CloseAll();
                 if (app is not null)
                 {
                     await app.DisposeAsync();
                 }
 
                 identity?.Dispose();
-                shareStore?.Dispose();
                 StatusMessage = $"无法在 {address}:{port} 启动诊断宿主：{ex.Message}";
                 return false;
             }
@@ -139,7 +234,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_app is null || Pairing is not { IsPaired: true } || _shareStore is null)
+            if (_app is null || !HasAuthorizedPairedDevice || _shareStore is null)
             {
                 throw new InvalidOperationException("已配对的文件接收宿主未运行，无法发布文件分享。");
             }
@@ -168,6 +263,160 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
     }
 
     public ShareStatus GetShareStatus() => _shareStore?.GetStatus() ?? ShareStatus.None;
+
+    public IReadOnlyList<DiscoveredLanDevice> GetDiscoveredDevices() =>
+        _discovery?.GetDiscoveredDevices() ?? [];
+
+    public IReadOnlyList<PairedDeviceInfo> GetPairedDevices() =>
+        ReadDeviceStore<IReadOnlyList<PairedDeviceInfo>>(store => store.GetDevices(), []);
+
+    public IReadOnlyList<PendingPairRequestInfo> GetPendingPairRequests() =>
+        _pairRequests?.GetPending() ?? [];
+
+    public async Task<bool> ApprovePairRequestAsync(string requestId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_pairRequests is null || !_pairRequests.Approve(requestId))
+            {
+                return false;
+            }
+
+            RaiseDevicesStateChanged();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> RejectPairRequestAsync(string requestId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_pairRequests is null || !_pairRequests.Reject(requestId))
+            {
+                return false;
+            }
+
+            RaiseDevicesStateChanged();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> SetDefaultDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_deviceStore is not null)
+            {
+                if (!_deviceStore.SetDefault(deviceId))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                using var store = new DeviceStore(_stateDirectory);
+                if (!store.SetDefault(deviceId))
+                {
+                    return false;
+                }
+            }
+
+            RaiseDevicesStateChanged();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<bool> RevokePairedDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_deviceStore is not null)
+            {
+                if (!_deviceStore.Revoke(deviceId))
+                {
+                    return false;
+                }
+
+                if (_control is not null)
+                {
+                    await _control.RevokeAsync(deviceId, cancellationToken);
+                }
+            }
+            else
+            {
+                using var store = new DeviceStore(_stateDirectory);
+                if (!store.Revoke(deviceId))
+                {
+                    return false;
+                }
+            }
+
+            RaiseDevicesStateChanged();
+            return true;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task UpdateConnectionPreferencesAsync(bool autoScanEnabled, string autoConnectMode,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_deviceStore is not null)
+            {
+                _deviceStore.UpdatePreferences(autoScanEnabled, autoConnectMode);
+                if (_control is not null)
+                {
+                    await _control.BroadcastAsync(new
+                    {
+                        type = "preferences",
+                        autoScanEnabled,
+                        autoConnectMode = DeviceStore.NormalizeMode(autoConnectMode)
+                    }, cancellationToken);
+                }
+            }
+            else
+            {
+                using var store = new DeviceStore(_stateDirectory);
+                store.UpdatePreferences(autoScanEnabled, autoConnectMode);
+            }
+
+            RaiseDevicesStateChanged();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task ScanNowAsync(CancellationToken cancellationToken = default)
+    {
+        if (_discovery is not null)
+        {
+            await _discovery.ScanNowAsync(cancellationToken);
+            RaiseDevicesStateChanged();
+        }
+    }
 
     public async Task<string> VerifyHealthAsync()
     {
@@ -214,13 +463,50 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         }
     }
 
+    private void RaiseDevicesStateChanged()
+    {
+        try
+        {
+            DevicesStateChanged?.Invoke();
+        }
+        catch (Exception)
+        {
+            // UI observers must not break host bookkeeping.
+        }
+    }
+
+    private T ReadDeviceStore<T>(Func<DeviceStore, T> read, T fallback)
+    {
+        if (_deviceStore is not null)
+        {
+            return read(_deviceStore);
+        }
+
+        try
+        {
+            using var store = new DeviceStore(_stateDirectory);
+            return read(store);
+        }
+        catch (Exception)
+        {
+            return fallback;
+        }
+    }
+
     private async Task StopCoreAsync()
     {
         var app = _app;
         var identity = _identity;
         var shareStore = _shareStore;
+        var deviceStore = _deviceStore;
+        var control = _control;
+        var discovery = _discovery;
         _app = null;
         _shareStore = null;
+        _deviceStore = null;
+        _pairRequests = null;
+        _control = null;
+        _discovery = null;
         Pairing?.CloseInvitation();
         Pairing = null;
         _identity = null;
@@ -229,7 +515,21 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         EndpointText = "未启动";
         CaDerBase64 = string.Empty;
         ServerPublicKeyPin = string.Empty;
+
+        if (control is not null)
+        {
+            control.StateChanged -= RaiseDevicesStateChanged;
+        }
+
+        if (deviceStore is not null)
+        {
+            deviceStore.StateChanged -= RaiseDevicesStateChanged;
+        }
+
+        discovery?.Dispose();
         shareStore?.Dispose();
+        deviceStore?.Dispose();
+        control?.CloseAll();
 
         if (app is not null)
         {

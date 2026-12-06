@@ -11,6 +11,7 @@ public sealed class PairingSession(TimeProvider? clock = null)
     private byte[]? _invitationHash;
     private long _issuedAt;
     private byte[]? _credentialHash;
+    private bool _allowReissue;
 
     public static TimeSpan InvitationLifetime { get; } = TimeSpan.FromMinutes(2);
 
@@ -19,11 +20,16 @@ public sealed class PairingSession(TimeProvider? clock = null)
         get { lock (_gate) return _credentialHash is not null; }
     }
 
+    public bool AllowsMultipleDevices
+    {
+        get { lock (_gate) return _allowReissue; }
+    }
+
     public string? Issue(string endpoint, string caDer, string spkiSha256)
     {
         lock (_gate)
         {
-            if (_credentialHash is not null)
+            if (_credentialHash is not null && !_allowReissue)
             {
                 return null;
             }
@@ -32,6 +38,19 @@ public sealed class PairingSession(TimeProvider? clock = null)
             _invitationHash = Hash(token);
             _issuedAt = _clock.GetTimestamp();
             return JsonSerializer.Serialize(new { version = 1, baseUrl = endpoint, caDer, spkiSha256, token });
+        }
+    }
+
+    /// <summary>
+    /// Allows the persistent multi-device host to issue further QR invitations while keeping the existing
+    /// redemption, so <see cref="IsPaired"/> stays true. The single-session flow never calls this.
+    /// </summary>
+    public void ResetPairedForMultiDevice()
+    {
+        lock (_gate)
+        {
+            _invitationHash = null;
+            _allowReissue = true;
         }
     }
 

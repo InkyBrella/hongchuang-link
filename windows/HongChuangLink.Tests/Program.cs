@@ -9,8 +9,9 @@ using System.Text;
 using System.Text.Json;
 using HongChuangLink.Core;
 using HongChuangLink.Host;
+using Microsoft.AspNetCore.Builder;
 
-using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(120));
 var token = cancellation.Token;
 using var identity = ProbeIdentity.Create(IPAddress.Loopback);
 using var mismatched = ProbeIdentity.Create(IPAddress.Parse("127.0.0.2"));
@@ -111,6 +112,9 @@ Console.WriteLine("PASS: Resumable upload authentication, validation, chunks, id
 
 await RunPairingTestsAsync(token);
 Console.WriteLine("PASS: Session pairing, invitation expiry and replay rejection, authenticated upload, reverse offers, chunk downloads, and inbox contents.");
+
+await RunPersistentTestsAsync(token);
+Console.WriteLine("PASS: Persistent identity, multi-device pairing, verification-code requests, default switching, revocation, control channel, offer_changed, and auto-connect modes.");
 
 if (OperatingSystem.IsWindows())
 {
@@ -473,6 +477,362 @@ static async Task RunPairingTestsAsync(CancellationToken token)
     }
 }
 
+static async Task RunPersistentTestsAsync(CancellationToken token)
+{
+    var root = Directory.CreateTempSubdirectory("hcl-persist-").FullName;
+    var stateDir = Path.Combine(root, "state");
+    try
+    {
+        // ---- Persistent identity survives host restart with the same CA/ServerId ----
+        var firstIdentity = ProbeIdentity.CreateOrLoadPersistent(IPAddress.Loopback, stateDir);
+        var firstCa = firstIdentity.CaDerBase64;
+        var firstServerId = firstIdentity.ServerId;
+        var firstPin = firstIdentity.ServerPublicKeyPin;
+        firstIdentity.Dispose();
+        using var secondIdentity = ProbeIdentity.CreateOrLoadPersistent(IPAddress.Loopback, stateDir);
+        Require(secondIdentity.CaDerBase64 == firstCa && secondIdentity.ServerId == firstServerId &&
+            secondIdentity.ServerPublicKeyPin == firstPin, "persistent CA/serverId reloaded across identities");
+
+        // ---- Discovery info and pairing request / approve / redeem flow ----
+        var clock = new PairingTestClock();
+        var pairing = new PairingSession(clock);
+        var devices = new DeviceStore(stateDir);
+        var pairRequests = new PairRequestStore(clock);
+        var control = new ControlChannelHub();
+        var shares = new ShareStore();
+        using var identity = ProbeIdentity.CreateOrLoadPersistent(IPAddress.Loopback, stateDir);
+        using var authClient = new HttpClient(CreateHandler(identity.Authority));
+
+        Uri origin;
+        WebApplication app;
+        async Task<WebApplication> StartHostAsync()
+        {
+            var host = ProbeHost.BuildForPersistent(IPAddress.Loopback, 0, new HostContext
+            {
+                Identity = identity,
+                DeviceName = "测试电脑",
+                Devices = devices,
+                PairRequests = pairRequests,
+                Control = control,
+                Shares = shares,
+                StorageRoot = root,
+                Pairing = pairing
+            });
+            await host.StartAsync(token);
+            return host;
+        }
+
+        app = await StartHostAsync();
+        origin = new Uri(app.Urls.Single());
+
+        using (var info = JsonDocument.Parse(await authClient.GetStringAsync(new Uri(origin, "/v1/discover/info"), token)))
+        {
+            var payload = info.RootElement;
+            Require(payload.GetProperty("version").GetInt32() == 1 &&
+                payload.GetProperty("serverId").GetString() == identity.ServerId &&
+                payload.GetProperty("deviceName").GetString() == "测试电脑" &&
+                payload.GetProperty("platform").GetString() == "windows" &&
+                payload.GetProperty("caDer").GetString() == identity.CaDerBase64 &&
+                payload.GetProperty("spkiSha256").GetString() == identity.ServerPublicKeyPin,
+                "discover info schema");
+        }
+
+        // Pairing request: create, inspect pending, approve, poll once, poll again (no replay).
+        var pairRequestBody = JsonBody(new { clientName = "测试手机", platform = "harmonyos", clientInstanceId = "inst-1" });
+        var created = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+            new Uri(origin, "/v1/pair/requests")) { Content = pairRequestBody }, token);
+        Require(created.Status == HttpStatusCode.Created, "pair request created");
+        var requestId = Field(created.Body, "requestId")!;
+        var verificationCode = Field(created.Body, "verificationCode")!;
+        Require(Field(created.Body, "status") == "pending" && Field(created.Body, "expiresInSeconds") == "120" &&
+            verificationCode.Length == 6 && verificationCode.All(char.IsAsciiDigit), "pair request response shape");
+
+        // Oversized pair-request body is rejected.
+        using (var tooLarge = await authClient.PostAsJsonAsync(new Uri(origin, "/v1/pair/requests"),
+                   new { clientName = new string('a', 1100) }, token))
+        {
+            Require(tooLarge.StatusCode == HttpStatusCode.RequestEntityTooLarge, "pair request body limit");
+        }
+
+        var pending = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{requestId}")), token);
+        Require(pending.Status == HttpStatusCode.OK && Field(pending.Body, "status") == "pending" &&
+            Field(pending.Body, "credential") is null, "pending poll has no credential");
+
+        Require(devices.GetDevices().Count == 0, "no device persisted before approval");
+        Require(pairingSessionApprove(pairRequests, requestId), "approve succeeds");
+        Require(!pairingSessionApprove(pairRequests, requestId), "second approve is rejected");
+
+        var approved = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{requestId}")), token);
+        var approvedDeviceId = Field(approved.Body, "deviceId");
+        var approvedCredential = Field(approved.Body, "credential");
+        Require(Field(approved.Body, "status") == "approved" && approvedDeviceId is { Length: 22 } &&
+            approvedCredential is { Length: 43 }, "first approved poll returns credential once");
+        Require(Field(approved.Body, "serverId") == identity.ServerId && Field(approved.Body, "serverName") == "测试电脑",
+            "approved poll carries server identity");
+
+        var redeemed = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{requestId}")), token);
+        Require(Field(redeemed.Body, "status") == "redeemed" && Field(redeemed.Body, "credential") is null &&
+            Field(redeemed.Body, "deviceId") == approvedDeviceId, "second poll does not replay credential");
+
+        Require(devices.GetDevices().Count == 1, "approved device persisted");
+
+        // Authorized device can list offers; unauthorized credential rejected.
+        var offers = await SendAsync(authClient, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"),
+            approvedCredential!), token);
+        Require(offers.Status == HttpStatusCode.OK, "approved device lists offers");
+        var badCredential = await SendAsync(authClient, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"),
+            approvedCredential + "x"), token);
+        Require(badCredential.Status == HttpStatusCode.Unauthorized, "wrong credential rejected");
+
+        // Reject flow.
+        var rejectRequest = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+            new Uri(origin, "/v1/pair/requests"))
+        { Content = JsonBody(new { clientName = "被拒手机", platform = "harmonyos", clientInstanceId = "inst-2" }) }, token);
+        var rejectId = Field(rejectRequest.Body, "requestId")!;
+        Require(pairRequests.Reject(rejectId), "reject succeeds");
+        var rejected = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{rejectId}")), token);
+        Require(Field(rejected.Body, "status") == "rejected" && Field(rejected.Body, "credential") is null,
+            "rejected request reports rejected without credential");
+
+        // Expired flow.
+        var expireRequest = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+            new Uri(origin, "/v1/pair/requests"))
+        { Content = JsonBody(new { clientName = "超时手机", platform = "harmonyos", clientInstanceId = "inst-3" }) }, token);
+        var expireId = Field(expireRequest.Body, "requestId")!;
+        clock.Advance(PairRequestStore.Lifetime + TimeSpan.FromSeconds(1));
+        var expired = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{expireId}")), token);
+        Require(Field(expired.Body, "status") == "expired", "expired request reports expired");
+
+        var missing = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, "/v1/pair/requests/AAAAAAAAAAAAAAAAAAAAAA")), token);
+        Require(missing.Status == HttpStatusCode.NotFound, "unknown pair request is not found");
+
+        // ---- Second device via QR invitation path, multi-device + default switching ----
+        var invitationToken = IssueInvitation(pairing, origin, identity);
+        var redeemedPair = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post, new Uri(origin, "/v1/pair"))
+        { Content = JsonBody(new { token = invitationToken, clientName = "扫码手机" }) }, token);
+        Require(redeemedPair.Status == HttpStatusCode.Created, "QR invitation recorded into device store");
+        var qrDeviceId = Field(redeemedPair.Body, "deviceId")!;
+        var qrCredential = Field(redeemedPair.Body, "credential")!;
+        Require(devices.GetDevices().Count == 2, "two devices after QR invitation");
+
+        var pairedList = devices.GetDevices();
+        Require(pairedList.Count(device => device.IsDefault) == 1, "exactly one default device");
+        var originalDefault = pairedList.Single(device => device.IsDefault);
+        Require(originalDefault.DeviceId == approvedDeviceId, "first device retained default");
+
+        Require(SetDefaultViaStore(devices, qrDeviceId), "switch default device");
+        var afterSwitch = devices.GetDevices();
+        Require(afterSwitch.Single(device => device.IsDefault).DeviceId == qrDeviceId &&
+            afterSwitch.Count(device => device.IsDefault) == 1, "default is unique after switch");
+
+        // ---- Auto-connect modes persist and validate ----
+        Require(devices.AutoScanEnabled && devices.AutoConnectMode == "defaultOnly", "preference defaults");
+        Require(devices.UpdatePreferences(false, "never"), "preferences updated");
+        Require(!devices.AutoScanEnabled && devices.AutoConnectMode == "never", "never mode persisted");
+        Require(devices.UpdatePreferences(true, "allPaired"), "allPaired mode persisted");
+        Require(devices.AutoConnectMode == "allPaired", "allPaired stored");
+        devices.UpdatePreferences(true, "bogus");
+        Require(devices.AutoConnectMode == "defaultOnly", "invalid mode falls back to defaultOnly");
+        var reloaded = new DeviceStore(stateDir);
+        Require(reloaded.GetDevices().Count == 2 && reloaded.GetDevices().Single(device => device.IsDefault).DeviceId == qrDeviceId &&
+            reloaded.AutoScanEnabled && reloaded.AutoConnectMode == "defaultOnly", "device store reloaded from disk");
+        reloaded.Dispose();
+
+        // ---- Control channel: unauthorized/hello/ping-pong/offer_changed ----
+        using var invoker = new HttpMessageInvoker(CreateHandler(identity.Authority));
+        using var unauthorized = new ClientWebSocket();
+        try
+        {
+            await unauthorized.ConnectAsync(new UriBuilder(origin) { Scheme = "wss", Path = "/v1/control" }.Uri, invoker, token);
+            throw new InvalidOperationException("Failed: control channel must reject missing bearer");
+        }
+        catch (WebSocketException)
+        {
+        }
+
+        using (var controlSocket = new ClientWebSocket())
+        {
+            controlSocket.Options.SetRequestHeader("Authorization", $"Bearer {qrCredential}");
+            await controlSocket.ConnectAsync(new UriBuilder(origin) { Scheme = "wss", Path = "/v1/control" }.Uri,
+                invoker, token);
+            var hello = await ReceiveJsonAsync(controlSocket, token);
+            Require(hello.GetProperty("type").GetString() == "hello" &&
+                hello.GetProperty("version").GetInt32() == 1 &&
+                hello.GetProperty("deviceId").GetString() == qrDeviceId &&
+                hello.GetProperty("serverId").GetString() == identity.ServerId &&
+                hello.GetProperty("autoConnectMode").GetString() == "defaultOnly" &&
+                hello.GetProperty("hasActiveOffer").GetBoolean() == false, "control hello frame");
+
+            await controlSocket.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"ping\",\"ts\":42}"),
+                WebSocketMessageType.Text, true, token);
+            var pong = await ReceiveJsonAsync(controlSocket, token);
+            Require(pong.GetProperty("type").GetString() == "pong" && pong.GetProperty("ts").GetInt64() == 42,
+                "control ping/pong");
+
+            await controlSocket.SendAsync(Encoding.UTF8.GetBytes("{\"type\":\"hello\",\"deviceName\":\"改名手机\"}"),
+                WebSocketMessageType.Text, true, token);
+            await Task.Delay(150, token);
+            Require(devices.GetDevices().Single(device => device.DeviceId == qrDeviceId).DeviceName == "改名手机",
+                "control hello renames device");
+
+            // ShareStore publish should trigger offer_changed active frame.
+            var sharePath = Path.Combine(root, "control-share.txt");
+            await File.WriteAllBytesAsync(sharePath, "control channel share"u8.ToArray(), token);
+            await shares.PublishAsync(sharePath, token);
+            var changed = await ReceiveJsonAsync(controlSocket, token);
+            Require(changed.GetProperty("type").GetString() == "offer_changed" &&
+                changed.GetProperty("active").GetBoolean() && changed.GetProperty("fileName").GetString() ==
+                "control-share.txt", "offer_changed after publish");
+
+            await shares.CancelAsync(token);
+            var cancelled = await ReceiveJsonAsync(controlSocket, token);
+            Require(cancelled.GetProperty("type").GetString() == "offer_changed" &&
+                cancelled.GetProperty("active").GetBoolean() == false, "offer_changed after cancel");
+
+            await controlSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+        }
+
+        // ---- Revoke via HTTP DELETE closes active control socket and rejects HTTP ----
+        var survivorCredential = approvedCredential!;
+        using (var revokeSocket = new ClientWebSocket())
+        {
+            revokeSocket.Options.SetRequestHeader("Authorization", $"Bearer {qrCredential}");
+            await revokeSocket.ConnectAsync(new UriBuilder(origin) { Scheme = "wss", Path = "/v1/control" }.Uri,
+                invoker, token);
+            await ReceiveJsonAsync(revokeSocket, token);
+
+            var deleteResult = await SendAsync(authClient, Authorized(HttpMethod.Delete,
+                new Uri(origin, $"/v1/devices/{qrDeviceId}"), survivorCredential), token);
+            Require(deleteResult.Status == HttpStatusCode.OK, "authenticated DELETE revokes device");
+
+            using var recvCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            recvCts.CancelAfter(TimeSpan.FromSeconds(8));
+            var revokedFrame = await ReceiveJsonAsync(revokeSocket, recvCts.Token);
+            Require(revokedFrame.GetProperty("type").GetString() == "revoked" &&
+                revokedFrame.GetProperty("deviceId").GetString() == qrDeviceId, "revoked frame pushed to socket");
+
+            var afterRevoke = await SendAsync(authClient, Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"),
+                qrCredential), token);
+            Require(afterRevoke.Status == HttpStatusCode.Unauthorized, "revoked credential rejected");
+        }
+
+        Require(devices.GetDevices().Count == 1, "revoked device removed from store");
+
+        // ---- Second device added then revoked via HTTP using the surviving device ----
+        var victimRequest = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+            new Uri(origin, "/v1/pair/requests"))
+        { Content = JsonBody(new { clientName = "待撤销手机", platform = "harmonyos", clientInstanceId = "inst-4" }) }, token);
+        var victimId = Field(victimRequest.Body, "requestId")!;
+        pairRequests.Approve(victimId);
+        var victimApproved = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+            new Uri(origin, $"/v1/pair/requests/{victimId}")), token);
+        var victimDeviceId = Field(victimApproved.Body, "deviceId")!;
+        Require(devices.GetDevices().Count == 2, "victim device added before HTTP revoke");
+
+        var victimDelete = await SendAsync(authClient, Authorized(HttpMethod.Delete,
+            new Uri(origin, $"/v1/devices/{victimDeviceId}"), survivorCredential), token);
+        Require(victimDelete.Status == HttpStatusCode.OK, "authenticated DELETE revokes victim device");
+        Require(devices.GetDevices().Count == 1, "victim device removed after HTTP revoke");
+        var victimCredentialRejected = await SendAsync(authClient,
+            Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), Field(victimApproved.Body, "credential")!), token);
+        Require(victimCredentialRejected.Status == HttpStatusCode.Unauthorized, "HTTP-revoked credential rejected");
+
+        var anonymousDelete = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Delete,
+            new Uri(origin, $"/v1/devices/{victimDeviceId}")), token);
+        Require(anonymousDelete.Status == HttpStatusCode.Unauthorized, "DELETE without bearer rejected");
+
+        await app.StopAsync(token);
+        await app.DisposeAsync();
+
+        // ---- Restart: persisted survivor device authorizes without re-scanning ----
+        var restartedControl = new ControlChannelHub();
+        var restartedShares = new ShareStore();
+        var restartedDevices = new DeviceStore(stateDir);
+        var restartedPairs = new PairRequestStore();
+        await using (var restartedApp = ProbeHost.BuildForPersistent(IPAddress.Loopback, 0, new HostContext
+        {
+            Identity = identity,
+            DeviceName = "测试电脑",
+            Devices = restartedDevices,
+            PairRequests = restartedPairs,
+            Control = restartedControl,
+            Shares = restartedShares,
+            StorageRoot = root,
+            Pairing = null
+        }))
+        {
+            await restartedApp.StartAsync(token);
+            var restartedOrigin = new Uri(restartedApp.Urls.Single());
+            var uploadBytes = "persistent upload fixture"u8.ToArray();
+            var uploadHash = Sha256(uploadBytes);
+            var createdUpload = await CreateAsync(authClient, restartedOrigin, survivorCredential,
+                RequestId(), "persistent.txt", uploadBytes.Length, uploadHash, token);
+            Require(createdUpload.Status == HttpStatusCode.Created, "persisted device can create upload after restart");
+            var uploadId = Field(createdUpload.Body, "uploadId")!;
+            var chunk = await PutChunkAsync(authClient, restartedOrigin, survivorCredential, uploadId, 0,
+                uploadBytes, 0, uploadBytes.Length, token);
+            Require(chunk.Status == HttpStatusCode.OK, "persisted device can upload after restart");
+            var complete = await SendAsync(authClient, Authorized(HttpMethod.Post,
+                new Uri(restartedOrigin, $"/v1/uploads/{uploadId}/complete"), survivorCredential), token);
+            Require(Field(complete.Body, "state") == "completed", "persisted device upload completes");
+            Require(File.ReadAllBytes(Path.Combine(root, "inbox", "persistent.txt")).AsSpan().SequenceEqual(uploadBytes),
+                "persisted upload content matches");
+            await restartedApp.StopAsync(token);
+        }
+
+        restartedShares.Dispose();
+        restartedDevices.Dispose();
+    }
+    finally
+    {
+        try
+        {
+            Directory.Delete(root, true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    static bool pairingSessionApprove(PairRequestStore store, string requestId) => store.Approve(requestId);
+
+    static bool SetDefaultViaStore(DeviceStore store, string deviceId) => store.SetDefault(deviceId);
+}
+
+static string IssueInvitation(PairingSession pairing, Uri origin, ProbeIdentity identity)
+{
+    var json = pairing.Issue(origin.GetLeftPart(UriPartial.Authority), identity.CaDerBase64,
+        identity.ServerPublicKeyPin);
+    using var document = JsonDocument.Parse(json!);
+    return document.RootElement.GetProperty("token").GetString()!;
+}
+
+static async Task<JsonElement> ReceiveJsonAsync(ClientWebSocket socket, CancellationToken token)
+{
+    var buffer = new byte[4096];
+    var length = 0;
+    ValueWebSocketReceiveResult result;
+    do
+    {
+        result = await socket.ReceiveAsync(buffer.AsMemory(length), token);
+        if (result.MessageType == WebSocketMessageType.Close)
+        {
+            throw new InvalidOperationException("Socket closed before a JSON frame arrived");
+        }
+
+        length += result.Count;
+    } while (!result.EndOfMessage);
+
+    using var document = JsonDocument.Parse(buffer.AsMemory(0, length));
+    return document.RootElement.Clone();
+}
+
 static async Task RunUploadTestsAsync(HttpClient client, X509Certificate2 certificate, CancellationToken token)
 {
     var root = Path.Combine(Path.GetTempPath(), "hcl-upload-" + Guid.NewGuid().ToString("N"));
@@ -779,8 +1139,10 @@ static string? Code(string json) => Field(json, "code");
 
 sealed class PairingTestClock : TimeProvider
 {
+    private static readonly DateTimeOffset Origin = new(2026, 12, 6, 0, 0, 0, TimeSpan.Zero);
     private long _timestamp;
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
     public override long GetTimestamp() => _timestamp;
+    public override DateTimeOffset GetUtcNow() => Origin + TimeSpan.FromTicks(_timestamp);
     public void Advance(TimeSpan elapsed) => _timestamp += elapsed.Ticks;
 }
