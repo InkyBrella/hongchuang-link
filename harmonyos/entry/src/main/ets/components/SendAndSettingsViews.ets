@@ -1,4 +1,10 @@
-import { NotificationSourceItem, SendDraft } from '../model/FrontendModels';
+import { common } from '@kit.AbilityKit';
+import { AutoConnectOption, createAutoConnectOptions, NotificationSourceItem, SendDraft } from '../model/FrontendModels';
+import {
+  AutoConnectMode,
+  loadDiscoveryPreferences,
+  saveDiscoveryPreferences
+} from '../services/DiscoveryUiBridge';
 
 @Component
 export struct SendConfirmView {
@@ -67,6 +73,71 @@ export struct SettingsPrivacyView {
   onOpenPair: () => void = () => {};
   onOpenDiagnostics: () => void = () => {};
 
+  @State private autoScanEnabled: boolean = true;
+  @State private autoConnectMode: string = 'defaultOnly';
+  @State private autoConnectOptions: AutoConnectOption[] = [];
+  @State private discoveryStatus: string = '';
+  @State private discoveryFailed: boolean = false;
+  @State private savingPreferences: boolean = false;
+
+  aboutToAppear(): void {
+    this.autoConnectOptions = createAutoConnectOptions();
+    this.loadDiscovery();
+  }
+
+  private hostContext(): common.Context | undefined {
+    return this.getUIContext().getHostContext();
+  }
+
+  private async loadDiscovery(): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
+    const prefs = await loadDiscoveryPreferences(context);
+    this.autoScanEnabled = prefs.autoScanEnabled;
+    this.autoConnectMode = prefs.autoConnectMode;
+  }
+
+  private async persist(autoScanEnabled: boolean, mode: string): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined || this.savingPreferences) {
+      return;
+    }
+    this.savingPreferences = true;
+    const normalized: AutoConnectMode = mode === 'never' || mode === 'allPaired' ? mode : 'defaultOnly';
+    try {
+      await saveDiscoveryPreferences(context, { autoScanEnabled: autoScanEnabled, autoConnectMode: normalized });
+      this.discoveryStatus = '已保存设备发现与自动连接设置。';
+      this.discoveryFailed = false;
+    } catch (_) {
+      this.discoveryStatus = '保存设置失败，请稍后重试。';
+      this.discoveryFailed = true;
+    } finally {
+      this.savingPreferences = false;
+    }
+  }
+
+  @Builder
+  ModeSegment(option: AutoConnectOption) {
+    Text(option.label)
+      .id(`auto-connect-${option.mode}`)
+      .fontSize(12)
+      .fontColor(this.autoConnectMode === option.mode ? '#FFFFFF' : '#182431')
+      .backgroundColor(this.autoConnectMode === option.mode ? '#0A59F7' : '#F0F2F5')
+      .padding({ left: 10, right: 10, top: 8, bottom: 8 })
+      .borderRadius(8)
+      .layoutWeight(1)
+      .textAlign(TextAlign.Center)
+      .onClick(() => {
+        if (this.autoConnectMode === option.mode) {
+          return;
+        }
+        this.autoConnectMode = option.mode;
+        this.persist(this.autoScanEnabled, option.mode);
+      })
+  }
+
   build() {
     Column({ space: 12 }) {
       Text('已配对设备').fontSize(14).fontColor('#666666').width('100%')
@@ -93,6 +164,47 @@ export struct SettingsPrivacyView {
         .alignItems(HorizontalAlign.Start)
         .padding({ top: 6, bottom: 6 })
       }
+
+      Column({ space: 10 }) {
+        Text('设备发现与自动连接').fontSize(14).fontColor('#666666').width('100%')
+        Row() {
+          Column({ space: 2 }) {
+            Text('进入应用自动扫描局域网电脑').fontSize(14).fontColor('#333333').width('100%')
+            Text('关闭后仍可手动点击「扫描附近电脑」。').fontSize(11).fontColor('#999999').width('100%')
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+          Toggle({ type: ToggleType.Switch, isOn: this.autoScanEnabled })
+            .id('auto-scan-toggle')
+            .onChange((isOn: boolean) => {
+              this.autoScanEnabled = isOn;
+              this.persist(isOn, this.autoConnectMode);
+            })
+        }
+        .width('100%')
+
+        Text('自动连接方式').fontSize(13).fontColor('#333333').width('100%')
+        Row({ space: 8 }) {
+          ForEach(this.autoConnectOptions, (option: AutoConnectOption) => {
+            this.ModeSegment(option)
+          }, (option: AutoConnectOption) => option.mode)
+        }
+        .width('100%')
+
+        Text(this.discoveryStatus.length > 0
+          ? this.discoveryStatus
+          : '仅默认设备：仅当默认电脑在线时自动连接。')
+          .id('discovery-settings-status')
+          .fontSize(11)
+          .fontColor(this.discoveryFailed ? '#D93026' : '#999999')
+          .width('100%')
+      }
+      .width('100%')
+      .padding(12)
+      .borderRadius(8)
+      .backgroundColor('#F7F8FA')
+      .alignItems(HorizontalAlign.Start)
+
       Text('通知偏好').fontSize(14).fontColor('#666666').width('100%')
       ForEach(this.notifications, (item: NotificationSourceItem) => {
         Row() {

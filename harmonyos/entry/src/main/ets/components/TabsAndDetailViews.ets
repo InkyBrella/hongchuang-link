@@ -1,4 +1,28 @@
+import { common } from '@kit.AbilityKit';
 import { DownloadPanel } from '../download/DownloadPanel';
+import {
+  cancelOutgoingRequest,
+  loadDiscoveryPreferences,
+  loadPairedComputers,
+  NearbyComputerItem,
+  OutgoingPairRequestState,
+  PairedComputerItem,
+  removePairedComputer,
+  requestConnection,
+  scanNearbyComputers,
+  setDefaultComputer
+} from '../services/DiscoveryUiBridge';
+
+function emptyOutgoingState(): OutgoingPairRequestState {
+  return {
+    active: false,
+    targetName: '',
+    targetEndpoint: '',
+    verificationCode: '',
+    statusText: '',
+    isError: false
+  };
+}
 
 @Component
 export struct ReceiveShareView {
@@ -76,66 +100,322 @@ export struct ReceiveShareView {
 export struct DevicesTabView {
   @Prop hasPairing: boolean = false;
   @Prop pairedEndpoint: string = '';
-  @Prop pairedDeviceId: string = '';
+  @Prop @Watch('onPairingChanged') pairedDeviceId: string = '';
   onOpenRoute: (route: string) => void = () => {};
+
+  @State private nearbyComputers: NearbyComputerItem[] = [];
+  @State private pairedComputers: PairedComputerItem[] = [];
+  @State private outgoing: OutgoingPairRequestState = emptyOutgoingState();
+  @State private scanning: boolean = false;
+  @State private scanStatus: string = '';
+  @State private scanFailed: boolean = false;
+  @State private actionStatus: string = '';
+  @State private actionFailed: boolean = false;
+  @State private autoScanEnabled: boolean = true;
+
+  aboutToAppear(): void {
+    this.refreshAll();
+  }
+
+  private onPairingChanged(): void {
+    this.reloadPaired();
+  }
+
+  private hostContext(): common.Context | undefined {
+    return this.getUIContext().getHostContext();
+  }
+
+  private async refreshAll(): Promise<void> {
+    const context = this.hostContext();
+    if (context !== undefined) {
+      const prefs = await loadDiscoveryPreferences(context);
+      this.autoScanEnabled = prefs.autoScanEnabled;
+    }
+    this.pairedComputers = await loadPairedComputers(context);
+    if (this.autoScanEnabled && this.nearbyComputers.length === 0 && !this.scanning) {
+      this.startScan();
+    }
+  }
+
+  private async reloadPaired(): Promise<void> {
+    this.pairedComputers = await loadPairedComputers(this.hostContext());
+  }
+
+  private async startScan(): Promise<void> {
+    if (this.scanning) {
+      return;
+    }
+    this.scanning = true;
+    this.scanFailed = false;
+    this.scanStatus = '正在扫描同一局域网内的电脑…';
+    const result = await scanNearbyComputers();
+    this.nearbyComputers = result.computers;
+    this.scanStatus = result.statusText;
+    this.scanFailed = result.isError;
+    this.scanning = false;
+  }
+
+  private async beginRequest(target: NearbyComputerItem): Promise<void> {
+    if (this.outgoing.active) {
+      return;
+    }
+    this.actionFailed = false;
+    this.actionStatus = '';
+    this.outgoing = {
+      active: true,
+      targetName: target.deviceName,
+      targetEndpoint: `${target.address}:${target.port}`,
+      verificationCode: '',
+      statusText: '正在向电脑发起连接请求，请稍候…',
+      isError: false
+    };
+    const next = await requestConnection(target);
+    if (this.outgoing.targetEndpoint !== next.targetEndpoint) {
+      return;
+    }
+    if (next.active) {
+      this.outgoing = next;
+      return;
+    }
+    this.outgoing = emptyOutgoingState();
+    this.actionStatus = next.statusText.length > 0 ? next.statusText : '未能发起连接请求，请稍后重试。';
+    this.actionFailed = next.isError;
+  }
+
+  private cancelWaiting(): void {
+    this.outgoing = cancelOutgoingRequest(this.outgoing);
+  }
+
+  private async makeDefault(deviceId: string): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
+    const result = await setDefaultComputer(context, deviceId);
+    this.actionStatus = result.statusText;
+    this.actionFailed = result.isError;
+    await this.reloadPaired();
+  }
+
+  private async deletePairing(deviceId: string): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
+    const result = await removePairedComputer(context, deviceId);
+    this.actionStatus = result.statusText;
+    this.actionFailed = result.isError;
+    await this.reloadPaired();
+  }
+
+  @Builder
+  NearbyRow(item: NearbyComputerItem) {
+    Row({ space: 10 }) {
+      Column({ space: 3 }) {
+        Text(item.deviceName.length > 0 ? item.deviceName : '鸿蒙电脑')
+          .fontSize(14)
+          .fontColor('#182431')
+          .fontWeight(FontWeight.Medium)
+        Text(`${item.address}:${item.port}`)
+          .fontSize(12)
+          .fontColor('#666666')
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+
+      if (item.isPaired) {
+        Text('已配对')
+          .fontSize(11)
+          .fontColor('#15803D')
+          .backgroundColor('#F0FDF4')
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(4)
+      } else {
+        Button('请求连接')
+          .id(`nearby-request-${item.instanceId}`)
+          .fontSize(12)
+          .height(30)
+          .enabled(!this.outgoing.active)
+          .onClick(() => { this.beginRequest(item); })
+      }
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+  }
+
+  @Builder
+  PairedRow(item: PairedComputerItem) {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(item.deviceName)
+          .fontSize(14)
+          .fontColor('#182431')
+          .fontWeight(FontWeight.Medium)
+        Text(item.isOnline ? '在线' : '已保存配对')
+          .fontSize(11)
+          .fontColor('#FFFFFF')
+          .backgroundColor(item.isOnline ? '#52C41A' : '#8C9AAF')
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(4)
+        if (item.isDefault) {
+          Text('★ 默认电脑')
+            .fontSize(11)
+            .fontColor('#8A5A00')
+            .backgroundColor('#FFF4D6')
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(4)
+        }
+        Blank()
+      }
+      .width('100%')
+
+      Text(`端点：${item.endpoint}`)
+        .fontSize(12)
+        .fontColor('#666666')
+        .width('100%')
+      Text(item.lastSeenText)
+        .fontSize(11)
+        .fontColor('#999999')
+        .width('100%')
+
+      Row({ space: 8 }) {
+        if (!item.isDefault) {
+          Button('设为默认')
+            .id(`paired-default-${item.deviceId}`)
+            .fontSize(12)
+            .height(30)
+            .backgroundColor('#E6E8EB')
+            .fontColor('#182431')
+            .onClick(() => { this.makeDefault(item.deviceId); })
+        }
+        Button('发送/接收文件')
+          .id(`paired-files-${item.deviceId}`)
+          .fontSize(12)
+          .height(30)
+          .onClick(() => { this.onOpenRoute('PairAndUpload'); })
+        Button('删除配对')
+          .id(`paired-delete-${item.deviceId}`)
+          .fontSize(12)
+          .height(30)
+          .backgroundColor('#FDE8E4')
+          .fontColor('#D93026')
+          .onClick(() => { this.deletePairing(item.deviceId); })
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding({ top: 8, bottom: 8 })
+  }
+
+  @Builder
+  OutgoingBanner() {
+    Column({ space: 8 }) {
+      Row({ space: 8 }) {
+        Text(this.outgoing.isError ? '连接请求未完成' : '等待电脑端确认连接')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.outgoing.isError ? '#D93026' : '#0A59F7')
+        Blank()
+        Button('取消等待')
+          .id('outgoing-cancel')
+          .fontSize(12)
+          .height(28)
+          .backgroundColor('#E6E8EB')
+          .fontColor('#182431')
+          .onClick(() => { this.cancelWaiting(); })
+      }
+      .width('100%')
+
+      if (this.outgoing.verificationCode.length > 0) {
+        Text('核验码')
+          .fontSize(11)
+          .fontColor('#666666')
+          .width('100%')
+        Text(this.outgoing.verificationCode)
+          .id('outgoing-verify-code')
+          .fontSize(30)
+          .fontWeight(FontWeight.Bold)
+          .fontColor('#0A59F7')
+          .width('100%')
+      }
+
+      Text(this.outgoing.statusText.length > 0
+        ? this.outgoing.statusText
+        : `请在电脑端核对核验码并点击「允许连接」。目标：${this.outgoing.targetName}（${this.outgoing.targetEndpoint}）`)
+        .fontSize(12)
+        .fontColor(this.outgoing.isError ? '#D93026' : '#465367')
+        .width('100%')
+    }
+    .width('100%')
+    .padding(12)
+    .borderRadius(8)
+    .backgroundColor(this.outgoing.isError ? '#FFF2F0' : '#EEF4FF')
+  }
 
   build() {
     Column({ space: 12 }) {
       Column({ space: 10 }) {
-        Text('连接电脑')
+        Text('附近可用电脑')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-        if (!this.hasPairing) {
-          Row({ space: 8 }) {
-            Text('尚未配对 Windows 电脑')
-              .fontSize(14)
-              .fontColor('#182431')
-            Text('未配对')
-              .fontSize(11)
-              .fontColor('#666666')
-              .backgroundColor('#E6E8EB')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(4)
-          }
-          .width('100%')
-          Text('在电脑端打开鸿窗互联点击「配对二维码」，使用手机扫码即可建立局域网安全连接。')
-            .fontSize(13)
-            .fontColor('#666666')
-          Button('扫码配对电脑')
-            .id('home-pair-upload')
-            .width('100%')
+        Row({ space: 8 }) {
+          Button(this.scanning ? '正在扫描…' : '扫描附近电脑')
+            .id('devices-scan-nearby')
+            .layoutWeight(1)
+            .enabled(!this.scanning)
+            .onClick(() => { this.startScan(); })
+          Button('扫码配对')
+            .id('devices-pair-qr')
+            .layoutWeight(1)
+            .backgroundColor('#E6E8EB')
+            .fontColor('#182431')
             .onClick(() => this.onOpenRoute('PairAndUpload'))
+        }
+        .width('100%')
+
+        if (this.outgoing.active) {
+          this.OutgoingBanner()
+        } else if (this.nearbyComputers.length > 0) {
+          ForEach(this.nearbyComputers, (item: NearbyComputerItem) => {
+            this.NearbyRow(item)
+          }, (item: NearbyComputerItem) => item.instanceId)
         } else {
-          Row({ space: 8 }) {
-            Text('Windows 电脑')
-              .fontSize(14)
-              .fontColor('#182431')
-            Text('已保存配对')
-              .fontSize(11)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#52C41A')
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .borderRadius(4)
-          }
-          .width('100%')
-          Text('连接端点：' + this.pairedEndpoint)
+          Text(this.scanStatus.length > 0
+            ? this.scanStatus
+            : '点击「扫描附近电脑」查找同一局域网内正在等待连接的电脑。若两端不在同一网段，请使用「扫码配对」。')
+            .id('devices-nearby-empty')
+            .fontSize(13)
+            .fontColor(this.scanFailed ? '#D93026' : '#666666')
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .padding(16)
+      .backgroundColor('#FFFFFF')
+      .borderRadius(12)
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 10 }) {
+        Text('已配对电脑')
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+        if (this.pairedComputers.length > 0) {
+          ForEach(this.pairedComputers, (item: PairedComputerItem) => {
+            this.PairedRow(item)
+          }, (item: PairedComputerItem) => item.deviceId)
+        } else {
+          Text('还没有已保存的配对电脑。完成一次扫码配对或连接审批后，电脑会保存在这里，重启后无需重新扫码。')
+            .id('devices-paired-empty')
             .fontSize(13)
             .fontColor('#666666')
-          Text('设备 ID：' + this.pairedDeviceId)
-            .fontSize(13)
-            .fontColor('#666666')
-          Row({ space: 8 }) {
-            Button('配对与发送文件')
-              .id('home-pair-rescan')
-              .layoutWeight(1)
-              .onClick(() => this.onOpenRoute('PairAndUpload'))
-            Button('连接详情')
-              .backgroundColor('#E6E8EB')
-              .fontColor('#182431')
-              .layoutWeight(1)
-              .onClick(() => this.onOpenRoute('DeviceDetail'))
-          }
-          .width('100%')
+            .width('100%')
+        }
+        if (this.actionStatus.length > 0) {
+          Text(this.actionStatus)
+            .id('devices-action-status')
+            .fontSize(12)
+            .fontColor(this.actionFailed ? '#D93026' : '#15803D')
+            .width('100%')
         }
       }
       .width('100%')

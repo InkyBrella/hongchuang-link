@@ -35,6 +35,14 @@ public sealed partial class MainWindow : Window
     private bool _hadActiveShareLastRefresh;
     private string _reverseShareNotice = string.Empty;
     private bool _reverseShareNoticeIsError;
+    private bool _discoveryBusy;
+    private bool _suppressDiscoverySettingsEvents;
+    private bool _discoveryRefreshQueued;
+    private IReadOnlyList<PendingPairRequestSnapshot> _pendingPairRequests = [];
+    private IReadOnlyList<DiscoveredDeviceSnapshot> _discoveredDevices = [];
+    private IReadOnlyList<PairedDeviceSnapshot> _pairedDevices = [];
+    private ConnectionPreferencesSnapshot _connectionPreferences =
+        new(false, false, true, "defaultOnly");
 
     public MainWindow()
     {
@@ -52,10 +60,28 @@ public sealed partial class MainWindow : Window
         _notificationSources = [.. NotificationDefaults.CreateDefault()];
         RenderNotifications();
 
+        AutoConnectModeComboBox.ItemsSource = new[]
+        {
+            "从不自动连接",
+            "仅默认设备自动连接（推荐）",
+            "所有已配对设备均自动连接",
+        };
+
         Closed += OnMainWindowClosed;
         MainNavView.SelectedItem = NavDevicesItem;
         RefreshReceivedFiles();
         RefreshProbeUi();
+
+        DiscoveryControlBridge.TrySubscribeStateChanged(_diagnostics, OnDevicesStateChanged);
+        RefreshDiscoveryUi();
+        RefreshDiscoverySettingsUi();
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_isClosingCleanedUp && _connectionPreferences.AutoScanEnabled)
+            {
+                _ = EnsureReceiveHostAsync();
+            }
+        });
     }
 
     private void ApplyBrandIcons()
@@ -98,6 +124,11 @@ public sealed partial class MainWindow : Window
         else if (tag == "devices")
         {
             RefreshReverseShareUi();
+            RefreshDiscoveryUi();
+        }
+        else if (tag == "settings")
+        {
+            RefreshDiscoverySettingsUi();
         }
     }
 
@@ -221,11 +252,513 @@ public sealed partial class MainWindow : Window
         }
 
         RefreshReverseShareUi();
+        RefreshDiscoveryUi();
+    }
+
+    private bool HasAuthorizedPairedDevice()
+    {
+        try
+        {
+            return DiscoveryControlBridge.GetPreferences(_diagnostics).HasAuthorizedPairedDevice;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            return _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
+        }
+    }
+
+    private void OnDevicesStateChanged()
+    {
+        if (_isClosingCleanedUp)
+        {
+            return;
+        }
+
+        if (_discoveryRefreshQueued)
+        {
+            return;
+        }
+
+        _discoveryRefreshQueued = true;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            _discoveryRefreshQueued = false;
+            if (!_isClosingCleanedUp)
+            {
+                RefreshDiscoveryUi();
+                RefreshReverseShareUi();
+            }
+        });
+    }
+
+    private async Task EnsureReceiveHostAsync()
+    {
+        if (_isClosingCleanedUp || _shareBusy || _discoveryBusy)
+        {
+            return;
+        }
+
+        if (_diagnostics.IsRunning)
+        {
+            return;
+        }
+
+        var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
+        var portText = ProbePortTextBox.Text.Trim();
+        var port = 8443;
+        if (!int.TryParse(portText, out port) || port is < 1 or > 65535)
+        {
+            port = 8443;
+            ProbePortTextBox.Text = "8443";
+        }
+
+        _discoveryBusy = true;
+        try
+        {
+            await _diagnostics.StartAsync(ip, port, _receiveRoot);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+        }
+
+        RefreshProbeUi();
+        RefreshDiscoveryUi();
+    }
+
+    private void RefreshDiscoveryUi()
+    {
+        var live = DiscoveryControlBridge.GetPreferences(_diagnostics);
+        _connectionPreferences = live.IsBackendSupported
+            ? live
+            : new ConnectionPreferencesSnapshot(
+                live.IsBackendSupported,
+                live.HasAuthorizedPairedDevice,
+                _connectionPreferences.AutoScanEnabled,
+                _connectionPreferences.AutoConnectMode);
+
+        _pendingPairRequests = DiscoveryControlBridge.GetPendingPairRequests(_diagnostics);
+        _discoveredDevices = DiscoveryControlBridge.GetDiscoveredDevices(_diagnostics);
+        _pairedDevices = DiscoveryControlBridge.GetPairedDevices(_diagnostics);
+
+        RenderPendingPairRequests();
+        RenderDiscoveredDevices();
+        RenderPairedDevices();
+    }
+
+    private void RenderPendingPairRequests()
+    {
+        var pending = _pendingPairRequests.FirstOrDefault();
+        if (pending is null)
+        {
+            PendingPairRequestBanner.Visibility = Visibility.Collapsed;
+            PendingRequestCodeText.Text = "------";
+            PendingRequestClientText.Text = string.Empty;
+            PendingRequestRemoteText.Text = string.Empty;
+            return;
+        }
+
+        PendingPairRequestBanner.Visibility = Visibility.Visible;
+        PendingRequestCodeText.Text = string.IsNullOrWhiteSpace(pending.VerificationCode)
+            ? "------"
+            : pending.VerificationCode;
+        PendingRequestClientText.Text = string.IsNullOrWhiteSpace(pending.ClientName)
+            ? "未命名鸿蒙设备"
+            : pending.ClientName;
+        PendingRequestRemoteText.Text = string.IsNullOrWhiteSpace(pending.RemoteIp)
+            ? "来源地址未知"
+            : $"来源 IP：{pending.RemoteIp}" + FormatExpirySuffix(pending.ExpiresAtUtc);
+        ApprovePairRequestButton.IsEnabled = !_discoveryBusy;
+        RejectPairRequestButton.IsEnabled = !_discoveryBusy;
+    }
+
+    private static string FormatExpirySuffix(DateTimeOffset expiresAt)
+    {
+        if (expiresAt == default)
+        {
+            return string.Empty;
+        }
+
+        return $" · 请求将于 {expiresAt.ToLocalTime():HH:mm:ss} 过期";
+    }
+
+    private void RenderDiscoveredDevices()
+    {
+        NearbyDevicesHost.Children.Clear();
+
+        var scanningEnabled = _connectionPreferences.AutoScanEnabled;
+        AutoScanBadgeBorder.Background = scanningEnabled ? BrushOf(0x1E, 0x8E, 0x3E) : BrushOf(0x6B, 0x72, 0x80);
+        AutoScanBadgeText.Foreground = new SolidColorBrush(Colors.White);
+        AutoScanBadgeText.Text = scanningEnabled ? "自动扫描已开启" : "自动扫描已关闭";
+        ScanNowButton.IsEnabled = !_discoveryBusy;
+
+        var visible = _discoveredDevices.Where(device => !device.IsAlreadyPaired).ToList();
+        NearbyDevicesEmptyText.Text = _connectionPreferences.IsBackendSupported
+            ? "暂未发现同一局域网内正在等待连接的鸿蒙设备。请确认手机已打开鸿蒙互联并允许局域网发现，或点击「生成配对二维码」手动扫码连接。"
+            : "当前版本尚未启用局域网自动发现。仍可通过「生成配对二维码」，在手机端扫码完成连接。";
+        NearbyDevicesEmptyText.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var device in visible)
+        {
+            NearbyDevicesHost.Children.Add(CreateDiscoveredDeviceCard(device));
+        }
+    }
+
+    private Border CreateDiscoveredDeviceCard(DiscoveredDeviceSnapshot device)
+    {
+        var card = CreateCardBorder();
+        card.Padding = new Thickness(14, 12, 14, 12);
+
+        var info = new StackPanel { Spacing = 4 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        head.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙设备" : device.DeviceName,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        head.Children.Add(CreateBadge(
+            string.IsNullOrWhiteSpace(device.Platform) ? "HarmonyOS" : device.Platform,
+            BrushOf(0x0A, 0x59, 0xF7),
+            new SolidColorBrush(Colors.White)));
+        info.Children.Add(head);
+
+        var endpoint = string.IsNullOrWhiteSpace(device.IpAddress)
+            ? "地址待确认"
+            : $"{device.IpAddress}:{device.HttpsPort}";
+        info.Children.Add(new TextBlock
+        {
+            Text = $"局域网地址：{endpoint}",
+            FontSize = 12,
+            Foreground = SecondaryTextBrush(),
+        });
+
+        var hintParts = new List<string>();
+        if (device.LastSeenUtc != default)
+        {
+            hintParts.Add($"最近发现 {device.LastSeenUtc.ToLocalTime():HH:mm:ss}");
+        }
+        hintParts.Add("在手机端选择本机名称即可发起连接请求");
+        info.Children.Add(new TextBlock
+        {
+            Text = string.Join(" · ", hintParts),
+            FontSize = 11,
+            Foreground = SecondaryTextBrush(),
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        card.Child = info;
+        return card;
+    }
+
+    private void RenderPairedDevices()
+    {
+        PairedDevicesHost.Children.Clear();
+        PairedDevicesCountText.Text = $"{_pairedDevices.Count} 台";
+        PairedDevicesEmptyText.Visibility = _pairedDevices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        foreach (var device in _pairedDevices)
+        {
+            PairedDevicesHost.Children.Add(CreatePairedDeviceCard(device));
+        }
+    }
+
+    private Border CreatePairedDeviceCard(PairedDeviceSnapshot device)
+    {
+        var card = CreateCardBorder();
+        card.Padding = new Thickness(14, 12, 14, 12);
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var info = new StackPanel { Spacing = 4 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        head.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        head.Children.Add(device.IsOnline
+            ? CreateBadge("在线", BrushOf(0x1E, 0x8E, 0x3E), new SolidColorBrush(Colors.White))
+            : CreateBadge("离线", BrushOf(0x6B, 0x72, 0x80), new SolidColorBrush(Colors.White)));
+        if (device.IsDefault)
+        {
+            head.Children.Add(CreateBadge("★ 默认设备", BrushOf(0xF5, 0xA6, 0x23), new SolidColorBrush(Colors.White)));
+        }
+
+        info.Children.Add(head);
+
+        var platformText = string.IsNullOrWhiteSpace(device.Platform) ? "HarmonyOS" : device.Platform;
+        var ipText = string.IsNullOrWhiteSpace(device.LastKnownIp) ? "上次地址未知" : device.LastKnownIp;
+        info.Children.Add(new TextBlock
+        {
+            Text = $"{platformText} · 上次连接 IP：{ipText}",
+            FontSize = 12,
+            Foreground = SecondaryTextBrush(),
+        });
+
+        var timeParts = new List<string>();
+        if (device.LastSeenUtc != default)
+        {
+            timeParts.Add($"最近连接 {device.LastSeenUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+        }
+        if (device.PairedAtUtc != default)
+        {
+            timeParts.Add($"授权于 {device.PairedAtUtc.ToLocalTime():yyyy-MM-dd}");
+        }
+        if (timeParts.Count > 0)
+        {
+            info.Children.Add(new TextBlock
+            {
+                Text = string.Join(" · ", timeParts),
+                FontSize = 11,
+                Foreground = SecondaryTextBrush(),
+            });
+        }
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        if (!device.IsDefault)
+        {
+            var setDefaultButton = new Button { Content = "设为默认" };
+            var deviceId = device.DeviceId;
+            setDefaultButton.Click += async (_, _) => await SetDefaultDeviceAsync(deviceId);
+            actions.Children.Add(setDefaultButton);
+        }
+
+        var revokeButton = new Button
+        {
+            Content = "删除并撤销授权",
+            Background = BrushOf(0xC0, 0x28, 0x28),
+            Foreground = new SolidColorBrush(Colors.White),
+        };
+        var revokeId = device.DeviceId;
+        revokeButton.Click += async (_, _) => await RevokeDeviceAsync(revokeId);
+        actions.Children.Add(revokeButton);
+
+        grid.Children.Add(info);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+        card.Child = grid;
+        return card;
+    }
+
+    private async Task SetDefaultDeviceAsync(string deviceId)
+    {
+        if (_discoveryBusy || _isClosingCleanedUp || string.IsNullOrWhiteSpace(deviceId))
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        try
+        {
+            await DiscoveryControlBridge.SetDefaultDeviceAsync(_diagnostics, deviceId);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+            RefreshDiscoveryUi();
+        }
+    }
+
+    private async Task RevokeDeviceAsync(string deviceId)
+    {
+        if (_discoveryBusy || _isClosingCleanedUp || string.IsNullOrWhiteSpace(deviceId))
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        try
+        {
+            await DiscoveryControlBridge.RevokePairedDeviceAsync(_diagnostics, deviceId);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+            RefreshDiscoveryUi();
+            RefreshReverseShareUi();
+        }
+    }
+
+    private async void OnApprovePairRequestClick(object sender, RoutedEventArgs e)
+    {
+        var pending = _pendingPairRequests.FirstOrDefault();
+        if (pending is null || _discoveryBusy)
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        ApprovePairRequestButton.IsEnabled = false;
+        RejectPairRequestButton.IsEnabled = false;
+        try
+        {
+            await DiscoveryControlBridge.ApprovePairRequestAsync(_diagnostics, pending.RequestId);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+            RefreshDiscoveryUi();
+            RefreshReverseShareUi();
+        }
+    }
+
+    private async void OnRejectPairRequestClick(object sender, RoutedEventArgs e)
+    {
+        var pending = _pendingPairRequests.FirstOrDefault();
+        if (pending is null || _discoveryBusy)
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        ApprovePairRequestButton.IsEnabled = false;
+        RejectPairRequestButton.IsEnabled = false;
+        try
+        {
+            await DiscoveryControlBridge.RejectPairRequestAsync(_diagnostics, pending.RequestId);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+            RefreshDiscoveryUi();
+        }
+    }
+
+    private async void OnScanNowClick(object sender, RoutedEventArgs e)
+    {
+        if (_discoveryBusy)
+        {
+            return;
+        }
+
+        ScanNowButton.IsEnabled = false;
+        try
+        {
+            if (!_diagnostics.IsRunning)
+            {
+                await EnsureReceiveHostAsync();
+            }
+
+            _discoveryBusy = true;
+            try
+            {
+                await DiscoveryControlBridge.ScanNowAsync(_diagnostics);
+            }
+            finally
+            {
+                _discoveryBusy = false;
+            }
+        }
+        finally
+        {
+            ScanNowButton.IsEnabled = true;
+            RefreshDiscoveryUi();
+        }
+    }
+
+    private void RefreshDiscoverySettingsUi()
+    {
+        var live = DiscoveryControlBridge.GetPreferences(_diagnostics);
+        if (live.IsBackendSupported)
+        {
+            _connectionPreferences = live;
+        }
+        else
+        {
+            _connectionPreferences = new ConnectionPreferencesSnapshot(
+                live.IsBackendSupported,
+                live.HasAuthorizedPairedDevice,
+                _connectionPreferences.AutoScanEnabled,
+                _connectionPreferences.AutoConnectMode);
+        }
+
+        _suppressDiscoverySettingsEvents = true;
+        try
+        {
+            AutoScanToggleSwitch.IsOn = _connectionPreferences.AutoScanEnabled;
+            AutoConnectModeComboBox.SelectedIndex = _connectionPreferences.AutoConnectMode switch
+            {
+                "never" => 0,
+                "allPaired" => 2,
+                _ => 1,
+            };
+        }
+        finally
+        {
+            _suppressDiscoverySettingsEvents = false;
+        }
+
+        AutoScanToggleSwitch.IsEnabled = true;
+        AutoConnectModeComboBox.IsEnabled = true;
+        DiscoverySettingsHintText.Text = _connectionPreferences.IsBackendSupported
+            ? "已启用局域网自动发现与自动连接设置，改动会立即保存。"
+            : "当前构建尚未提供局域网发现后端，设置会保留在本次运行中，合入后自动生效。";
+        DiscoverySettingsHintText.Visibility = Visibility.Visible;
+    }
+
+    private async void OnAutoScanToggled(object sender, RoutedEventArgs e)
+    {
+        if (_suppressDiscoverySettingsEvents)
+        {
+            return;
+        }
+
+        await SaveDiscoveryPreferencesAsync(AutoScanToggleSwitch.IsOn, CurrentAutoConnectMode());
+    }
+
+    private async void OnAutoConnectModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressDiscoverySettingsEvents || AutoConnectModeComboBox.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        await SaveDiscoveryPreferencesAsync(AutoScanToggleSwitch.IsOn, ModeFromIndex(AutoConnectModeComboBox.SelectedIndex));
+    }
+
+    private static string ModeFromIndex(int index) => index switch
+    {
+        0 => "never",
+        2 => "allPaired",
+        _ => "defaultOnly",
+    };
+
+    private string CurrentAutoConnectMode() => ModeFromIndex(AutoConnectModeComboBox.SelectedIndex);
+
+    private async Task SaveDiscoveryPreferencesAsync(bool autoScanEnabled, string mode)
+    {
+        if (_discoveryBusy)
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        try
+        {
+            await DiscoveryControlBridge.UpdatePreferencesAsync(_diagnostics, autoScanEnabled, mode);
+        }
+        finally
+        {
+            _discoveryBusy = false;
+        }
+
+        _connectionPreferences = new ConnectionPreferencesSnapshot(
+            DiscoveryControlBridge.IsBackendSupported(_diagnostics),
+            _connectionPreferences.HasAuthorizedPairedDevice,
+            autoScanEnabled,
+            mode);
+        RefreshDiscoverySettingsUi();
+        RefreshDiscoveryUi();
     }
 
     private void RefreshReverseShareUi()
     {
-        var paired = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
+        var paired = HasAuthorizedPairedDevice();
         var backendSupported = ReverseShareBridge.IsBackendSupported;
         var shareStatus = backendSupported ? ReverseShareBridge.GetStatus(_diagnostics) : ReverseShareSnapshot.Unsupported;
 
@@ -436,20 +969,27 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (!_diagnostics.IsRunning || _diagnostics.Pairing is null)
+        if (!HasAuthorizedPairedDevice())
         {
-            _reverseShareNotice = "尚未开启配对连接会话。请先点击「生成配对二维码」与鸿蒙手机完成配对后再确认分享。";
+            _reverseShareNotice = "当前尚未完成鸿蒙手机配对。请先点击「生成配对二维码」由手机扫码确认配对，或等待手机发出的连接请求并审批，再点击「确认分享」。";
             _reverseShareNoticeIsError = true;
             RefreshReverseShareUi();
             return;
         }
 
-        if (!_diagnostics.Pairing.IsPaired)
+        if (!_diagnostics.IsRunning)
         {
-            _reverseShareNotice = "当前尚未完成鸿蒙手机配对。请先点击「生成配对二维码」由手机扫码确认配对，再点击「确认分享」。";
-            _reverseShareNoticeIsError = true;
+            _reverseShareNotice = "文件接收会话未运行，正在自动开启接收宿主…";
+            _reverseShareNoticeIsError = false;
             RefreshReverseShareUi();
-            return;
+            await EnsureReceiveHostAsync();
+            if (!_diagnostics.IsRunning)
+            {
+                _reverseShareNotice = "无法开启文件接收会话，请检查监听网卡与端口后重试。";
+                _reverseShareNoticeIsError = true;
+                RefreshReverseShareUi();
+                return;
+            }
         }
 
         if (!ReverseShareBridge.IsBackendSupported)

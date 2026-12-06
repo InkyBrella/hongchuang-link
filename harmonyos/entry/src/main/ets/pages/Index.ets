@@ -285,7 +285,12 @@ struct Index {
           .tabBar(this.TabBuilder('传输', 1, 'tab-transfers'))
         }
         .layoutWeight(1)
-        .onChange((idx: number) => { this.currentTab = idx; })
+        .onChange((idx: number) => {
+          this.currentTab = idx;
+          if (idx === 0) {
+            this.refreshSavedPairing();
+          }
+        })
       }
       .width('100%')
       .height('100%')
