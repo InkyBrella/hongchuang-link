@@ -1,64 +1,38 @@
+import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  buildScenarioData,
-  DeviceItem,
-  DraftKind,
-  MockScenario,
+  createDefaultNotifications,
   NotificationSourceItem,
-  PasteMockCase,
-  ScanMockCase,
   ScreenShareStatus,
-  SendDraft,
-  simulatePasteRead,
-  TransferItem
+  SendDraft
 } from '../model/FrontendModels';
-import { ScanConfirmView, ScreenShareView } from '../components/PairingAndShareViews';
+import { ScreenShareView } from '../components/PairingAndShareViews';
 import { SendConfirmView, SettingsPrivacyView } from '../components/SendAndSettingsViews';
 import { DeviceDetailView, DevicesTabView, ReceiveShareView, TransfersTabView } from '../components/TabsAndDetailViews';
 import { DiagnosticsView } from '../diagnostics/DiagnosticsView';
 import { loadPairingSummary, SavedPairingSummary } from '../pairing/PairingAsset';
-
-interface ScenarioOption {
-  key: MockScenario;
-  label: string;
-}
 
 @Entry
 @Component
 struct Index {
   @State private navStack: NavPathStack = new NavPathStack();
   @State private currentTab: number = 0;
-  @State private scenario: MockScenario = 'ready';
-  @State private bannerHint: string = '';
-  @State private devices: DeviceItem[] = [];
-  @State private transfers: TransferItem[] = [];
   @State private draft: SendDraft = {
     kind: 'empty',
     title: '',
     content: '',
     sizeText: '',
     sourceLabel: '',
-    targetDeviceId: '',
     sendStatus: 'empty',
     statusMessage: ''
   };
   @State private shareStatus: ScreenShareStatus = 'idle';
   @State private shareReason: string = '';
   @State private notifications: NotificationSourceItem[] = [];
-  @State private scanCase: ScanMockCase = 'valid';
-  @State private pasteCase: PasteMockCase = 'normalText';
   @State private savedPairing: SavedPairingSummary | undefined = undefined;
   @State private loadingPairing: boolean = false;
 
-  private scenarios: ScenarioOption[] = [
-    { key: 'ready', label: '在线' },
-    { key: 'empty', label: '空状态' },
-    { key: 'offline', label: '离线' },
-    { key: 'permissionDenied', label: '权限拒绝' },
-    { key: 'failed', label: '异常/失败' }
-  ];
-
   aboutToAppear(): void {
-    this.applyScenario('ready');
+    this.notifications = createDefaultNotifications();
     this.refreshSavedPairing();
   }
 
@@ -76,16 +50,12 @@ struct Index {
     }
   }
 
-  private applyScenario(next: MockScenario): void {
-    const snap = buildScenarioData(next);
-    this.scenario = snap.scenario;
-    this.bannerHint = snap.bannerHint;
-    this.devices = snap.devices;
-    this.transfers = snap.transfers;
-    this.draft = snap.defaultDraft;
-    this.shareStatus = snap.screenShareStatus;
-    this.shareReason = snap.screenShareReason;
-    this.notifications = snap.notifications;
+  private pairedEndpoint(): string {
+    return this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '';
+  }
+
+  private pairedDeviceId(): string {
+    return this.savedPairing !== undefined ? this.savedPairing.deviceId : '';
   }
 
   private openRoute(route: string): void {
@@ -93,111 +63,60 @@ struct Index {
       this.navStack.pushPathByName('PairAndUpload', '');
       return;
     }
-    if (route === 'SendConfirm' && this.draft.targetDeviceId.length === 0 && this.devices.length > 0) {
-      this.draft.targetDeviceId = this.devices[0].id;
-    }
     this.navStack.pushPathByName(route, '');
   }
 
-  private handlePasteSuccess(): void {
-    const res = simulatePasteRead(this.pasteCase);
-    if (res.ok) {
-      const targetId = this.draft.targetDeviceId.length > 0
-        ? this.draft.targetDeviceId
-        : (this.devices.length > 0 ? this.devices[0].id : '');
-      this.draft = {
-        kind: res.kind,
-        title: res.title,
-        content: res.content,
-        sizeText: `${res.content.length} 字符`,
-        sourceLabel: '点击 PasteButton 读取',
-        targetDeviceId: targetId,
-        sendStatus: 'ready',
-        statusMessage: '已生成草稿预览，请核对目标电脑后点「确认发送」。'
-      };
-    } else {
+  private async handlePasteSuccess(): Promise<void> {
+    try {
+      const sysBoard = pasteboard.getSystemPasteboard();
+      const data = await sysBoard.getData();
+      const text = data.getPrimaryText() ?? '';
+      if (text.trim().length > 0) {
+        this.draft = {
+          kind: 'text',
+          title: '剪贴板文本',
+          content: text,
+          sizeText: `${text.length} 字符`,
+          sourceLabel: '系统剪贴板',
+          sendStatus: 'ready',
+          statusMessage: '已读取剪贴板草稿，请核对内容后点「确认发送」。'
+        };
+      } else {
+        this.draft = {
+          kind: this.draft.kind,
+          title: this.draft.title,
+          content: this.draft.content,
+          sizeText: this.draft.sizeText,
+          sourceLabel: this.draft.sourceLabel,
+          sendStatus: 'empty',
+          statusMessage: '剪贴板为空，可直接在下方手工输入草稿。'
+        };
+      }
+    } catch (_) {
       this.draft = {
         kind: this.draft.kind,
         title: this.draft.title,
         content: this.draft.content,
         sizeText: this.draft.sizeText,
         sourceLabel: this.draft.sourceLabel,
-        targetDeviceId: this.draft.targetDeviceId,
-        sendStatus: 'failed',
-        statusMessage: res.errorHint
-      };
-    }
-  }
-
-  private handleSimulateShare(kind: DraftKind): void {
-    const targetId = this.devices.length > 0 ? this.devices[0].id : '';
-    if (kind === 'link') {
-      this.draft = {
-        kind: 'link',
-        title: '系统分享链接预览',
-        content: 'https://developer.huawei.com/consumer/cn/harmonyos/',
-        sizeText: '50 B',
-        sourceLabel: '系统分享（浏览器）',
-        targetDeviceId: targetId,
-        sendStatus: 'ready',
-        statusMessage: '系统分享内容已进入预览，未自动发送。'
-      };
-    } else {
-      this.draft = {
-        kind: 'file',
-        title: '测试截图_20261205.png',
-        content: '图片文件预览（1920×1080）',
-        sizeText: '2.8 MB',
-        sourceLabel: '系统分享（图库）',
-        targetDeviceId: targetId,
-        sendStatus: 'ready',
-        statusMessage: '系统分享文件已进入预览，未自动发送。'
+        sendStatus: 'empty',
+        statusMessage: '未能读取剪贴板，可直接在下方手工输入草稿。'
       };
     }
   }
 
   private handleSendDraft(): void {
-    if (this.draft.kind === 'empty' && this.draft.content.trim().length === 0) {
-      this.draft.statusMessage = '草稿为空，请先点击粘贴或带入分享内容。';
+    if (this.draft.content.trim().length === 0) {
+      this.draft.sendStatus = 'empty';
+      this.draft.statusMessage = '草稿为空，请先粘贴或手工输入内容。';
       return;
     }
-    const target = this.devices.find((d: DeviceItem) => d.id === this.draft.targetDeviceId);
-    if (target === undefined) {
-      this.draft.statusMessage = '请先配对并选择目标电脑。';
-      return;
-    }
-    if (target.state !== 'online') {
+    if (this.savedPairing === undefined) {
       this.draft.sendStatus = 'failed';
-      this.draft.statusMessage = `目标「${target.displayName}」当前离线，发送失败；已保留当前预览供恢复后手动重试。`;
+      this.draft.statusMessage = '尚未配对电脑，请先完成扫码配对。';
       return;
     }
-    this.draft.sendStatus = 'sent';
-    this.draft.statusMessage = `已提交至「${target.displayName}」（M0 假数据确认完成）。`;
-  }
-
-  private handleTransferAction(id: string, act: string): void {
-    const next: TransferItem[] = [];
-    for (let i = 0; i < this.transfers.length; i++) {
-      const item = this.transfers[i];
-      if (item.id === id) {
-        if (act === 'cancel') {
-          next.push({
-            id: item.id, fileName: item.fileName, sizeText: item.sizeText, isSend: item.isSend,
-            deviceName: item.deviceName, progress: item.progress, speedText: '已取消',
-            status: 'canceled', errorCategory: 'canceled', errorHint: '用户已取消该任务。'
-          });
-        } else {
-          next.push({
-            id: item.id, fileName: item.fileName, sizeText: item.sizeText, isSend: item.isSend,
-            deviceName: item.deviceName, progress: 15, speedText: '重新传输中 2.1 MB/s',
-            status: 'transferring', errorCategory: '', errorHint: ''
-          });
-        }
-      } else {
-        next.push(item);
-      }
-    }
-    this.transfers = next;
+    this.draft.statusMessage = '文本与链接直传协议将在 M2 阶段接入；当前传输文件请使用「配对与发送文件」入口。';
   }
 
   private routeTitle(name: string): string {
@@ -207,9 +126,6 @@ struct Index {
     if (name === 'ReceiveShare') {
       return '接收电脑分享';
     }
-    if (name === 'ScanConfirm') {
-      return '扫码与确认配对';
-    }
     if (name === 'DeviceDetail') {
       return '设备详情';
     }
@@ -217,7 +133,7 @@ struct Index {
       return '发送确认';
     }
     if (name === 'ScreenShare') {
-      return '共享屏幕状态';
+      return '共享屏幕';
     }
     if (name === 'Settings') {
       return '设置与隐私';
@@ -246,76 +162,59 @@ struct Index {
         DiagnosticsView({ pairingOnly: name === 'PairAndUpload' })
       } else {
         Scroll() {
-          if (name === 'ScanConfirm') {
-            ScanConfirmView({
-              scanCase: this.scanCase,
-              onSwitchCase: (c: ScanMockCase) => { this.scanCase = c; },
-              onConfirmPair: () => {
-                this.applyScenario('ready');
-                this.navStack.pop();
-              },
-              onOpenRealDiag: () => { this.openRoute('PairAndUpload'); }
-            })
-          } else if (name === 'ReceiveShare') {
+          if (name === 'ReceiveShare') {
             ReceiveShareView({
               hasPairing: this.savedPairing !== undefined,
-              pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
-              pairedDeviceId: this.savedPairing !== undefined ? this.savedPairing.deviceId : '',
+              pairedEndpoint: this.pairedEndpoint(),
+              pairedDeviceId: this.pairedDeviceId(),
               onOpenPair: () => { this.openRoute('PairAndUpload'); },
               onRefreshPairing: () => { this.refreshSavedPairing(); }
             })
           } else if (name === 'DeviceDetail') {
-            if (this.devices.length > 0) {
-              DeviceDetailView({
-                device: this.devices[0],
-                onOpenRoute: (r: string) => { this.openRoute(r); },
-                onUnpair: () => {
-                  this.applyScenario('empty');
-                  this.navStack.pop();
-                }
-              })
-            } else {
-              Column({ space: 12 }) {
-                Text('当前没有已配对设备。').fontSize(14).fontColor('#666666')
-                Button('去扫码配对').onClick(() => { this.openRoute('ScanConfirm'); })
-              }.padding(20)
-            }
+            DeviceDetailView({
+              hasPairing: this.savedPairing !== undefined,
+              pairedEndpoint: this.pairedEndpoint(),
+              pairedDeviceId: this.pairedDeviceId(),
+              onOpenRoute: (r: string) => { this.openRoute(r); }
+            })
           } else if (name === 'SendConfirm') {
             SendConfirmView({
               draft: $draft,
-              devices: this.devices,
-              pasteCase: this.pasteCase,
-              onSwitchPasteCase: (c: PasteMockCase) => { this.pasteCase = c; },
+              hasPairing: this.savedPairing !== undefined,
+              pairedEndpoint: this.pairedEndpoint(),
               onPasteSuccess: () => { this.handlePasteSuccess(); },
-              onPasteDeny: () => { this.draft.statusMessage = '粘贴授权未通过，未读取剪贴板。'; },
-              onSimulateShare: (k: DraftKind) => { this.handleSimulateShare(k); },
+              onPasteDeny: () => {
+                this.draft.statusMessage = '粘贴授权未通过，未读取剪贴板；可直接在下方手工输入草稿。';
+              },
               onSendDraft: () => { this.handleSendDraft(); },
               onClearDraft: () => {
                 this.draft = {
                   kind: 'empty', title: '', content: '', sizeText: '', sourceLabel: '',
-                  targetDeviceId: this.draft.targetDeviceId, sendStatus: 'empty', statusMessage: '草稿已清空。'
+                  sendStatus: 'empty', statusMessage: '草稿已清空。'
                 };
               }
             })
           } else if (name === 'ScreenShare') {
             ScreenShareView({
+              hasPairing: this.savedPairing !== undefined,
+              pairedEndpoint: this.pairedEndpoint(),
               shareStatus: this.shareStatus,
               shareReason: this.shareReason,
-              targetName: this.devices.length > 0 ? this.devices[0].displayName : '演示电脑',
-              onSetStatus: (s: ScreenShareStatus, r: string) => {
-                this.shareStatus = s;
-                this.shareReason = s === 'failed' && r.length === 0 ? '系统屏幕采集授权被拒绝或连接中断。' : r;
+              onRequestShare: () => {
+                this.shareReason = '无声屏幕采集与媒体推流通道将在 M3 阶段接入。';
               },
               onStopShare: () => {
                 this.shareStatus = 'stopped';
-                this.shareReason = '已主动停止屏幕共享，电脑端画面已清空。';
+                this.shareReason = '已停止屏幕共享。';
               }
             })
           } else if (name === 'Settings') {
             SettingsPrivacyView({
-              devices: this.devices,
+              hasPairing: this.savedPairing !== undefined,
+              pairedEndpoint: this.pairedEndpoint(),
+              pairedDeviceId: this.pairedDeviceId(),
               notifications: $notifications,
-              onUnpairDevice: (_id: string) => { this.applyScenario('empty'); },
+              onOpenPair: () => { this.openRoute('PairAndUpload'); },
               onOpenDiagnostics: () => { this.openRoute('Diagnostics'); }
             })
           }
@@ -351,67 +250,17 @@ struct Index {
             .backgroundColor('#E6E8EB')
             .fontColor('#182431')
             .onClick(() => { this.openRoute('Settings'); })
-          Button('开发诊断')
-            .id('open-diagnostics')
-            .fontSize(12)
-            .height(30)
-            .backgroundColor('#DCE8FF')
-            .fontColor('#0A59F7')
-            .onClick(() => { this.openRoute('Diagnostics'); })
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 12 })
-
-        Row({ space: 6 }) {
-          ForEach(this.scenarios, (opt: ScenarioOption) => {
-            Button(opt.label)
-              .id(`scenario-${opt.key}`)
-              .fontSize(11)
-              .height(28)
-              .padding({ left: 10, right: 10 })
-              .backgroundColor(this.scenario === opt.key ? '#0A59F7' : '#E6E8EB')
-              .fontColor(this.scenario === opt.key ? '#FFFFFF' : '#333333')
-              .onClick(() => { this.applyScenario(opt.key); })
-          }, (opt: ScenarioOption) => opt.key)
-        }
-        .width('100%')
-        .padding({ left: 16, right: 16 })
-
-        Text(this.bannerHint)
-          .fontSize(12)
-          .fontColor('#465367')
-          .width('100%')
-          .padding({ left: 16, right: 16 })
-
-        if (this.shareStatus === 'streaming' || this.shareStatus === 'connecting' || this.shareStatus === 'awaitingConsent') {
-          Row({ space: 8 }) {
-            Text(this.shareStatus === 'streaming' ? '● 正在向电脑共享屏幕' : '● 屏幕共享准备中…')
-              .fontSize(12)
-              .fontColor('#FFFFFF')
-              .layoutWeight(1)
-              .onClick(() => { this.openRoute('ScreenShare'); })
-            Button('停止')
-              .fontSize(11)
-              .height(26)
-              .backgroundColor('#FFFFFF')
-              .fontColor('#D93026')
-              .onClick(() => {
-                this.shareStatus = 'stopped';
-                this.shareReason = '已从顶部状态条停止共享。';
-              })
-          }
-          .width('100%')
-          .padding({ left: 16, right: 16, top: 6, bottom: 6 })
-          .backgroundColor('#D93026')
-        }
 
         Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
           TabContent() {
             Scroll() {
               DevicesTabView({
-                devices: this.devices,
                 hasPairing: this.savedPairing !== undefined,
-                pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
+                pairedEndpoint: this.pairedEndpoint(),
+                pairedDeviceId: this.pairedDeviceId(),
                 onOpenRoute: (r: string) => { this.openRoute(r); }
               })
             }
@@ -424,10 +273,8 @@ struct Index {
           TabContent() {
             Scroll() {
               TransfersTabView({
-                transfers: this.transfers,
                 hasPairing: this.savedPairing !== undefined,
-                pairedEndpoint: this.savedPairing !== undefined ? `${this.savedPairing.address}:${this.savedPairing.port}` : '',
-                onAction: (id: string, act: string) => { this.handleTransferAction(id, act); },
+                pairedEndpoint: this.pairedEndpoint(),
                 onOpenRoute: (r: string) => { this.openRoute(r); }
               })
             }
