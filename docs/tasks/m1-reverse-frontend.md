@@ -67,11 +67,11 @@
     - Windows 11 本机：`.NET SDK 10.0.404` 下 `dotnet build windows/HongChuangLink.slnx -c Release` 0 警告 0 错误；`HongChuangLink.Tests` 四组全量集成测试（含反向 offers 与分块下载）全部 PASS；实窗运行确认「向手机分享文件」卡片进入真实「未配对」引导状态。
     - HarmonyOS API 24 模拟器（`127.0.0.1:5555`）：`hvigorw assembleHap --no-daemon` 构建通过；使用临时包名安装并实测首页「电脑直连与文件收发」卡片及点击进入「接收电脑分享」未配对引导页正常，测试后已卸载临时包并还原包名。
 - **待手工复核项**：
-  - [ ] 合并至主工作树后，使用主目录本地调试签名包在 `nova 14 Ultra`（`5KTUT25514009184`，API 26）与 WinUI 主窗口间做最终手工点选小文件、>1 MiB 文件及单向上传回归确认（后端与鸿蒙下载核心已在 `5f8989d` 完成同 WLAN 真机 1,048,713 字节 SHA-256 实测）。
+  - [x] 2026-12-06，`nova 14 Ultra`（`100.68.4.77/22`，API 26）与 Windows 11（`100.68.6.81/22`）在同一 WLAN 实测通过：从 WinUI 主界面选择并确认分享小文件 `4,321 B` 与超分块文件 `1,368,579 B`，手机在「接收电脑分享」查看文件名与大小、分块下载并通过 SHA-256 校验后保存至 Download，落盘 `stat` 与 `sha256sum` 全部与源文件一致；验证取消分享后手机端红色失效警示横幅 + 系统 Toast 复测通过；回归手机 → Windows 单向上传 `4,321 B` 至电脑收件箱通过，落盘大小与 SHA-256 一致。测试样本已清理。
 - **已验证环境与依赖版本**：
   - Windows 11 本机：`.NET SDK 10.0.404`（`C:\Users\Sinis\.dotnet\dotnet.exe`），`Microsoft.WindowsAppSDK 1.8.260921001`，`QRCoder 1.7.0`。
   - HarmonyOS 构建工具：DevEco Studio（内置 Node / Hvigor，编译 SDK API 26，工程 `targetSdkVersion` / `compatibleSdkVersion` 为 `6.1.1(24)`）。
   - 已连接实体手机：`nova 14 Ultra`（HDC Target `5KTUT25514009184`，`OpenHarmony-7.0.0.111`，API 26）。
   - API 24 模拟器：`127.0.0.1:5555`，本轮已完成首页与接收分享页走查。
 - **提交状态说明**：
-  - 本轮改动经行为与错误路径审核、`git diff --check` 检查后按独立可验收粒度提交；真机手工复核项完成前保留为待验收记录。
+  - 所有本轮前后端联调验收项已完成并通过审核提交。
