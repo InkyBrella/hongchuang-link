@@ -1,0 +1,173 @@
+# 局域网发现与持久控制通道契约（3A）
+
+本文件定义 3A 阶段新增的局域网自动发现、免扫码请求配对、多设备持久凭据、显式撤销与 `/v1/control` 持久控制通道。所有 HTTPS 与 WSS 端点仍使用持久根 CA 签发的服务端证书，客户端按 CA 链、IP SAN 与公钥 PIN 校验。发现帧与配对请求绝不携带凭证或私钥。
+
+## 持久身份
+
+Windows 宿主在 `%LOCALAPPDATA%\HongChuangLink`（测试可注入目录）持久保存：
+
+- 长期根 CA（ECDSA P-256 自签 CA，PFX 经 DPAPI 加密保存）。
+- 稳定 `serverId`。
+- 服务端长期密钥（DPAPI 加密）。
+
+每次在具体 IPv4 启动宿主时，使用持久 CA 与持久服务端密钥动态签发含当前 IP SAN 的短期服务端证书。因此已配对设备在宿主重启、端口更换或 IP 变化（手机更新地址后）后仍信任同一 CA，无需重新扫码。`ProbeIdentity.Create` 与 `CreateForPairing` 保留用于旧测试与一次性探针。
+
+## UDP 局域网发现（端口 45876）
+
+- 绑定 `ReuseAddress`，绑定失败时不阻塞主宿主启动。
+- 当 `AutoScanEnabled` 为真时，宿主运行期间每 5 秒向 `255.255.255.255:45876` 与各网卡子网广播地址发送 `hcl_beacon`，并向持久列表中已知设备的 `LastKnownIp:45876` 发送 `hcl_probe` 单播探测（解决 /22 等大子网广播隔离）。
+- 收到 `hcl_probe` 立即单播回复 `hcl_beacon`。
+- 维护最近 30 秒内收到的远端设备列表。
+
+广播帧与探测帧为 JSON，仅含公开字段：
+
+```json
+{ "type": "hcl_beacon", "version": 1, "instanceId": "...", "deviceName": "...", "platform": "windows", "httpsPort": 8443 }
+{ "type": "hcl_probe", "version": 1 }
+```
+
+- `instanceId`：与 `serverId` 一致，用于去重。
+- 绝不包含任何凭证、私钥或文件信息。
+
+固定端口 45876。`GET /v1/discover/info` 与 UDP 发现均用于预览临时信任参数。
+
+## GET /v1/discover/info
+
+返回 200：
+
+```json
+{
+  "version": 1,
+  "serverId": "...",
+  "deviceName": "我的电脑",
+  "platform": "windows",
+  "httpsPort": 8443,
+  "caDer": "MIIC...",
+  "spkiSha256": "AbC..."
+}
+```
+
+`caDer` 为 Base64 编码的 CA DER，`spkiSha256` 为 Base64 编码的服务端 SPKI SHA-256。手机可据此预览电脑名称与临时信任材料，再发起免扫码请求配对。
+
+## POST /v1/pair/requests
+
+请求体（≤ 1024 字节）：
+
+```json
+{ "clientName": "我的手机", "platform": "harmonyos", "clientInstanceId": "..." }
+```
+
+- 最大挂起请求数 8，超出返回 `429 { "code": "too_many_requests" }`。
+- 成功返回 201：
+
+```json
+{ "requestId": "...", "status": "pending", "verificationCode": "123456", "expiresInSeconds": 120 }
+```
+
+- `verificationCode` 为 6 位纯数字（`000000`–`999999`），有效期 120 秒。
+- 非法 JSON 返回 `400`，超限返回 `413`。
+
+## GET /v1/pair/requests/{requestId}
+
+返回 200：
+
+```json
+{
+  "requestId": "...",
+  "status": "pending",
+  "verificationCode": "123456",
+  "deviceId": null,
+  "credential": null,
+  "serverId": "...",
+  "serverName": "我的电脑"
+}
+```
+
+状态取值：
+
+| status | 含义 | deviceId / credential |
+| --- | --- | --- |
+| `pending` | 未审批且未超时 | 无 |
+| `rejected` | 电脑端拒绝 | 无 |
+| `expired` | 超过 120 秒未审批 | 无 |
+| `approved` | 电脑端允许，首次轮询 | 一次性明文 `deviceId` + `credential` |
+| `redeemed` | 已兑付，后续轮询 | 无（不重放明文凭证） |
+
+电脑端调用 `ApprovePairRequestAsync(requestId)` 允许后，宿主生成持久设备凭证写入设备表。**首次**轮询返回 `approved` 及一次性明文 `deviceId` + `credential`，随后立即擦除内存中的明文凭证；再次轮询返回 `redeemed` 且不含 `credential`，防止重放窃取。未知 `requestId` 返回 404。
+
+## DELETE /v1/devices/{deviceId}
+
+需 `Authorization: Bearer <credential>` 认证。成功返回 200 `{ "removed": "<deviceId>" }`。宿主立即：
+
+- 从持久设备表移除该设备。
+- 向其活跃 `/v1/control` WebSocket 发送 `{ "type": "revoked", "deviceId": "..." }` 后关闭连接。
+- 后续使用该 credential 访问 `/v1/uploads`、`/v1/offers`、`/v1/control` 均立即返回 401。
+
+未认证返回 401，未知设备返回 404。电脑端本地撤销通过 `RevokePairedDeviceAsync(deviceId)` 执行同样动作。
+
+## WSS /v1/control
+
+需 `Authorization: Bearer <credential>`。未授权时在升级前直接返回 HTTP 401。
+
+升级后服务端标记该 `deviceId` 在线（更新 `LastSeenUtc` 与 `LastKnownIp`），发送首帧：
+
+```json
+{
+  "type": "hello",
+  "version": 1,
+  "serverId": "...",
+  "deviceName": "我的电脑",
+  "deviceId": "...",
+  "autoConnectMode": "defaultOnly",
+  "hasActiveOffer": false
+}
+```
+
+帧格式：
+
+| 方向 | 帧 | 说明 |
+| --- | --- | --- |
+| 客户端 → 服务端 | `{ "type": "ping", "ts": 123 }` | 保活 |
+| 服务端 → 客户端 | `{ "type": "pong", "ts": 123 }` | 回显时间戳 |
+| 客户端 → 服务端 | `{ "type": "hello", "deviceName": "..." }` | 更新设备显示名称 |
+| 服务端 → 客户端 | `{ "type": "offer_changed", "active": true, "offerId": "...", "fileName": "...", "size": 123 }` | 分享发布或取消时推送 |
+| 服务端 → 客户端 | `{ "type": "revoked", "deviceId": "..." }` | 设备被撤销后推送并关闭 |
+
+连接断开时服务端标记该设备 `IsOnline = false` 并触发状态变更回调。
+
+## 持久设备表与连接设置
+
+持久设备项字段：
+
+- `DeviceId`、`DeviceName`、`Platform`（`harmonyos` | `windows`）
+- `CredentialHash`（SHA-256；不存明文凭证）
+- `LastKnownIp`、`IsDefault`、`PairedAtUtc`、`LastSeenUtc`
+
+连接设置：
+
+- `AutoScanEnabled`（bool，默认 `true`）
+- `AutoConnectMode`（严格为 `never` | `defaultOnly` | `allPaired`，默认 `defaultOnly`）
+
+首台设备自动成为默认设备，至多一台为默认。切换默认设备时其余设备自动取消默认。保留原有二维码邀请 `POST /v1/pair` 完全兼容：兑换成功后同样记入持久设备表，名称取请求可选携带的 `clientName`，缺省为 `HarmonyOS 手机`。
+
+## 三级自动连接策略
+
+| 模式 | 手机端行为 |
+| --- | --- |
+| `never` | 不自动连接任何电脑；用户手动连接。 |
+| `defaultOnly` | 仅对持久列表中的默认电脑自动建立 `/v1/control`。 |
+| `allPaired` | 对所有已配对电脑自动建立 `/v1/control`（可同时连接多台）。 |
+
+模式由电脑端设置并可经 `hello` 与偏好推送同步；手机端在 `DeviceSettingsStore` 中持久化同样取值。
+
+## 客户端本地存储
+
+手机端 `DeviceSettingsStore` 保存多台已配对电脑元数据（`deviceId`、`deviceName`、`address`、`port`、`serverId`、`isDefault`、`lastSeenMs`）、`autoScanEnabled`（默认 `true`）与 `autoConnectMode`（默认 `defaultOnly`）。`PairingAsset` 在保持既有单设备 `savePairing` / `loadStoredPairing` / `loadPairingSummary` / `canSavePairing` 兼容的前提下，按 `deviceId` 保存与删除多套凭证，并读取/切换默认电脑，确保上传与下载面板继续无缝使用默认或指定电脑。
+
+## 手工联调
+
+1. 两端接入同一可互访局域网，Windows 在 WinUI 启动文件接收会话。
+2. 手机在同网段打开发现，确认自动扫描能看到电脑名称与临时信任预览。
+3. 选择免扫码请求配对，核对 6 位核验码并在电脑端允许。
+4. 手机轮询取得凭证后建立 `/v1/control`，验证 hello、ping/pong 与分享推送。
+5. 电脑端撤销该设备，确认手机收到 `revoked` 且后续请求返回 401。

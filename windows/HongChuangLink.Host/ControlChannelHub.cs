@@ -1,0 +1,227 @@
+using System.Collections.Concurrent;
+using System.Net.WebSockets;
+using System.Text.Json;
+
+namespace HongChuangLink.Host;
+
+/// <summary>
+/// Tracks active /v1/control WebSocket sessions keyed by device id and fans out JSON messages to them.
+/// All sends on a given socket are serialized so hello, pong, revoke, and offer_changed frames cannot collide.
+/// </summary>
+public sealed class ControlChannelHub
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private readonly ConcurrentDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+
+    public event Action? StateChanged;
+
+    public int Count => _sessions.Count;
+
+    public bool IsOnline(string? deviceId) =>
+        deviceId is not null && _sessions.ContainsKey(deviceId);
+
+    public CancellationToken Register(string deviceId, WebSocket socket, CancellationToken cancellationToken)
+    {
+        var session = new Session(socket, cancellationToken);
+        _sessions.AddOrUpdate(deviceId,
+            _ => session,
+            (_, existing) =>
+            {
+                existing.Dispose();
+                return session;
+            });
+        NotifyStateChanged();
+        return session.CloseToken;
+    }
+
+    public void Unregister(string deviceId, WebSocket socket)
+    {
+        if (_sessions.TryGetValue(deviceId, out var session) && ReferenceEquals(session.Socket, socket) &&
+            _sessions.TryRemove(deviceId, out _))
+        {
+            session.Dispose();
+            NotifyStateChanged();
+        }
+    }
+
+    public async Task BroadcastAsync(object payload, CancellationToken cancellationToken = default)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        foreach (var pair in _sessions)
+        {
+            await SendBytesAsync(pair.Value, bytes, cancellationToken);
+        }
+    }
+
+    public async Task<bool> SendToAsync(string deviceId, object payload, CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(deviceId, out var session))
+        {
+            return false;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        return await SendBytesAsync(session, bytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Sends a frame on a specific registered session socket, serialized against broadcasts and revocations.
+    /// </summary>
+    public async Task<bool> SendOnAsync(string deviceId, WebSocket socket, object payload,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(deviceId, out var session) || !ReferenceEquals(session.Socket, socket))
+        {
+            return false;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, JsonOptions);
+        return await SendBytesAsync(session, bytes, cancellationToken);
+    }
+
+    /// <summary>
+    /// Pushes a revoked frame to the device's live socket and then emits a close frame without awaiting the peer
+    /// reply. The device's receive loop finishes when it observes the client close or connection teardown.
+    /// </summary>
+    public async Task RevokeAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryGetValue(deviceId, out var session))
+        {
+            return;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "revoked", deviceId }, JsonOptions);
+        if (await SendBytesAsync(session, bytes, CancellationToken.None))
+        {
+            var lockTaken = false;
+            try
+            {
+                await session.SendLock.WaitAsync(CancellationToken.None);
+                lockTaken = true;
+                if (session.Socket.State == WebSocketState.Open)
+                {
+                    await session.Socket.CloseOutputAsync(WebSocketCloseStatus.PolicyViolation, "revoked",
+                        CancellationToken.None);
+                }
+            }
+            catch (Exception error) when (error is WebSocketException or OperationCanceledException or
+                ObjectDisposedException or InvalidOperationException)
+            {
+            }
+            finally
+            {
+                if (lockTaken)
+                {
+                    session.SendLock.Release();
+                }
+            }
+        }
+
+        // Server-initiated close frames are flushed above. The device's own receive loop ends when the client
+        // acknowledges the close or the connection tears down.
+        NotifyStateChanged();
+    }
+
+    public void CloseAll()
+    {
+        foreach (var pair in _sessions)
+        {
+            pair.Value.SignalClose();
+            pair.Value.Dispose();
+        }
+
+        _sessions.Clear();
+    }
+
+    /// <summary>
+    /// Raises the state-changed callback for non-connection device changes (pairing, rename, revoke, prefs).
+    /// </summary>
+    public void NotifyDevicesChanged() => NotifyStateChanged();
+
+    private static async Task<bool> SendBytesAsync(Session session, byte[] payload, CancellationToken cancellationToken)
+    {
+        var lockTaken = false;
+        try
+        {
+            await session.SendLock.WaitAsync(cancellationToken);
+            lockTaken = true;
+            if (session.Socket.State != WebSocketState.Open)
+            {
+                return false;
+            }
+
+            await session.Socket.SendAsync(payload, WebSocketMessageType.Text, true, cancellationToken);
+            return true;
+        }
+        catch (Exception error) when (error is WebSocketException or OperationCanceledException or
+            ObjectDisposedException or InvalidOperationException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                session.SendLock.Release();
+            }
+        }
+    }
+
+    private void NotifyStateChanged()
+    {
+        try
+        {
+            StateChanged?.Invoke();
+        }
+        catch (Exception)
+        {
+            // Observers must not break control-channel bookkeeping.
+        }
+    }
+
+    private sealed class Session : IDisposable
+    {
+        private readonly CancellationTokenSource _close = new();
+        private int _disposed;
+
+        public Session(WebSocket socket, CancellationToken cancellationToken)
+        {
+            Socket = socket;
+            CancellationToken = cancellationToken;
+        }
+
+        public WebSocket Socket { get; }
+        public CancellationToken CancellationToken { get; }
+        public SemaphoreSlim SendLock { get; } = new(1, 1);
+        public CancellationToken CloseToken => _close.Token;
+
+        public void SignalClose()
+        {
+            try
+            {
+                _close.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                Socket.Dispose();
+            }
+            catch (Exception error) when (error is WebSocketException or ObjectDisposedException)
+            {
+            }
+
+            _close.Dispose();
+        }
+    }
+}

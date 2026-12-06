@@ -32,3 +32,5 @@ Windows 接收模式的二维码编码为 JSON，包含 `version`（当前为 `1
 ## 后续接口
 
 M1 产品控制连接、M2 应用分享与 M3 媒体连接将在实现时补充协议及验收样例。
+
+3A 阶段新增的局域网 UDP 发现（端口 45876）、`GET /v1/discover/info`、免扫码请求配对、持久设备表与 `wss://<IPv4>:<port>/v1/control` 持久控制通道，详见[局域网发现与持久控制通道契约](discovery-and-control.md)。
