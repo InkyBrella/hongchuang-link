@@ -27,7 +27,6 @@
             <Grid ColumnSpacing="12">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
@@ -43,34 +42,26 @@
                     <TextBlock Text="鸿窗互联" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
                 </StackPanel>
 
-                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <TextBlock Text="M0 状态预演：" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" />
-                    <ComboBox x:Name="ScenarioComboBox"
-                              Width="150"
-                              AutomationProperties.Name="M0 假数据场景切换"
-                              SelectionChanged="OnScenarioSelectionChanged" />
-                </StackPanel>
-
-                <Border Grid.Column="2"
+                <Border Grid.Column="1"
                         Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                         CornerRadius="6"
                         Padding="12,6"
                         VerticalAlignment="Center">
                     <TextBlock x:Name="ScenarioBannerText"
-                               Text="设备在线，可互传文件与发起投屏。"
+                               Text="未启动连接会话 · 点击「配对二维码」开始连接鸿蒙手机"
                                FontSize="12"
                                TextTrimming="CharacterEllipsis" />
                 </Border>
 
                 <Button x:Name="TopPairQrButton"
-                        Grid.Column="3"
+                        Grid.Column="2"
                         Content="配对二维码"
                         Style="{StaticResource AccentButtonStyle}"
                         AutomationProperties.Name="显示配对二维码弹窗"
                         Click="OnOpenPairQrClick" />
 
                 <Button x:Name="TopScreenShareButton"
-                        Grid.Column="4"
+                        Grid.Column="3"
                         Content="独立投屏窗口"
                         AutomationProperties.Name="打开独立投屏窗口"
                         Click="OnOpenScreenShareWindowClick" />
@@ -116,7 +107,7 @@
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="本机名称与局域网监听网卡" FontWeight="SemiBold" />
                                     <StackPanel Orientation="Horizontal" Spacing="12">
-                                        <TextBox x:Name="PcNameTextBox" Width="210" Header="电脑显示名称" Text="演示电脑 (Windows 11)" />
+                                        <TextBox x:Name="PcNameTextBox" Width="210" Header="电脑显示名称" />
                                         <ComboBox x:Name="NetworkInterfaceComboBox" Width="190" Header="监听 IPv4 地址" />
                                     </StackPanel>
                                     <TextBlock x:Name="PairingSessionSummaryText"
@@ -144,6 +135,31 @@
                                         Content="打开投屏接收窗"
                                         Click="OnOpenScreenShareWindowClick" />
                             </Grid>
+                        </Border>
+
+                        <!-- 当前配对手机状态卡片 -->
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                CornerRadius="10"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Padding="16">
+                            <StackPanel Spacing="10">
+                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                    <TextBlock Text="当前配对手机" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Border x:Name="PairedPhoneBadgeBorder"
+                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                            CornerRadius="4"
+                                            Padding="8,2"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="PairedPhoneBadgeText" Text="未配对" FontSize="11" />
+                                    </Border>
+                                </StackPanel>
+                                <TextBlock x:Name="PairedPhoneDetailText"
+                                           Text="尚未配对鸿蒙手机。点击「配对二维码」用手机扫码确认后即可双向收发文件。"
+                                           FontSize="13"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
                         </Border>
 
                         <!-- Windows → 鸿蒙 单文件分享产品卡片 -->
@@ -272,55 +288,6 @@
                                 </Border>
                             </StackPanel>
                         </Border>
-
-                        <!-- 已配对手机列表 / 空状态容器 -->
-                        <StackPanel x:Name="DevicesListHost" Spacing="12" />
-
-                        <!-- M0 Kestrel 诊断宿主卡片 -->
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                CornerRadius="10"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                Padding="16">
-                            <StackPanel Spacing="10">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="开发连接诊断（M0 Kestrel HTTPS / WSS 探针宿主）" FontWeight="SemiBold" />
-                                    <Border x:Name="ProbeBadgeBorder" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,2">
-                                        <TextBlock x:Name="ProbeStateBadgeText" Text="未运行" FontSize="11" />
-                                    </Border>
-                                </StackPanel>
-
-                                <TextBlock x:Name="ProbeStatusText"
-                                           Text="M0 诊断宿主未运行。启动后生成临时自签名 CA 与 IP SAN 服务器证书。"
-                                           FontSize="12"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           TextWrapping="Wrap" />
-
-                                <StackPanel Orientation="Horizontal" Spacing="10">
-                                    <TextBox x:Name="ProbePortTextBox" Width="110" Header="诊断端口" Text="8443" />
-                                    <Button x:Name="StartProbeButton" VerticalAlignment="Bottom" Content="启动诊断宿主" Style="{StaticResource AccentButtonStyle}" Click="OnStartProbeClick" />
-                                    <Button x:Name="StopProbeButton" VerticalAlignment="Bottom" Content="停止并释放宿主" IsEnabled="False" Click="OnStopProbeClick" />
-                                    <Button x:Name="CheckProbeHealthButton" VerticalAlignment="Bottom" Content="HTTPS 健康自检" IsEnabled="False" Click="OnCheckProbeHealthClick" />
-                                </StackPanel>
-
-                                <Grid ColumnSpacing="8" RowSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="Auto" />
-                                    </Grid.RowDefinitions>
-
-                                    <TextBox x:Name="ProbeCaTextBox" Grid.Row="0" Grid.Column="0" IsReadOnly="True" Header="临时 CA DER (Base64)" PlaceholderText="启动诊断宿主后生成" />
-                                    <Button Grid.Row="0" Grid.Column="1" VerticalAlignment="Bottom" Content="复制 CA" Click="OnCopyProbeCaClick" />
-
-                                    <TextBox x:Name="ProbePinTextBox" Grid.Row="1" Grid.Column="0" IsReadOnly="True" Header="服务器公钥 PIN (SHA-256 SPKI)" PlaceholderText="启动诊断宿主后生成" />
-                                    <Button Grid.Row="1" Grid.Column="1" VerticalAlignment="Bottom" Content="复制 PIN" Click="OnCopyProbePinClick" />
-                                </Grid>
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
 
                     <!-- 2. 传输页 -->
@@ -339,7 +306,7 @@
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="电脑 → 手机文件分享（实际状态）" FontWeight="SemiBold" />
+                                    <TextBlock Text="电脑 → 手机文件分享" FontWeight="SemiBold" />
                                     <TextBlock x:Name="TransfersReverseShareSummaryText"
                                                Text="当前暂无生效中的电脑文件分享。"
                                                FontSize="13"
@@ -360,46 +327,72 @@
                             </Grid>
                         </Border>
 
-                        <TextBlock Text="M0 传输状态演示" FontWeight="SemiBold" />
-                        <TextBlock Text="支持断网等待续传与完成后 SHA-256 独立校验展示。" FontSize="13" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        <StackPanel x:Name="TransfersListHost" Spacing="12" />
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                CornerRadius="10"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Padding="16">
+                            <Grid ColumnSpacing="12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="手机 → 电脑文件接收" FontWeight="SemiBold" />
+                                    <TextBlock x:Name="TransfersInboxSummaryText"
+                                               Text="接收目录暂无文件。配对后从鸿蒙手机发送的文件将保存在此处。"
+                                               FontSize="13"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        Content="查看收件箱"
+                                        Click="OnGoToInboxClick" />
+                                <Button Grid.Column="2"
+                                        VerticalAlignment="Center"
+                                        Content="打开接收目录"
+                                        Click="OnOpenSaveFolderClick" />
+                            </Grid>
+                        </Border>
                     </StackPanel>
 
                     <!-- 3. 收件箱页 -->
                     <StackPanel x:Name="InboxSection" Spacing="16" Visibility="Collapsed">
                         <TextBlock Text="收件箱" FontSize="22" FontWeight="SemiBold" />
-                        <StackPanel Spacing="8">
-                            <TextBlock Text="实际接收" FontWeight="SemiBold" />
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button Content="刷新" Click="OnRefreshReceivedFilesClick" />
-                                <Button Content="打开接收目录" Click="OnOpenSaveFolderClick" />
+
+                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                CornerRadius="10"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1"
+                                Padding="16">
+                            <StackPanel Spacing="12">
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ReceivedFilesStatus"
+                                               Text="接收目录暂无文件。配对后从鸿蒙手机发送的文件将保存在此处。"
+                                               FontSize="13"
+                                               VerticalAlignment="Center"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" />
+                                    <Button Grid.Column="1"
+                                            VerticalAlignment="Center"
+                                            Content="刷新列表"
+                                            Click="OnRefreshReceivedFilesClick" />
+                                    <Button Grid.Column="2"
+                                            VerticalAlignment="Center"
+                                            Content="打开接收目录"
+                                            Click="OnOpenSaveFolderClick" />
+                                </Grid>
+
+                                <StackPanel x:Name="ReceivedFilesCardsHost" Spacing="10" />
                             </StackPanel>
-                            <TextBlock x:Name="ReceivedFilesStatus" />
-                            <ItemsControl x:Name="ReceivedFilesList" />
-                        </StackPanel>
-                        <TextBlock Text="M0 收件演示" FontWeight="SemiBold" />
-                        <TextBlock Text="收到的纯文本仅保留在当前解锁会话中，点击「复制」后才写入系统剪贴板；桌面通知不展示敏感正文。"
-                                   FontSize="13"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   TextWrapping="Wrap" />
-
-                        <StackPanel x:Name="InboxFilterPanel" Orientation="Horizontal" Spacing="8">
-                            <Button Content="全部" Tag="全部" Click="OnInboxFilterClick" />
-                            <Button Content="文件" Tag="文件" Click="OnInboxFilterClick" />
-                            <Button Content="图片" Tag="图片" Click="OnInboxFilterClick" />
-                            <Button Content="链接" Tag="链接" Click="OnInboxFilterClick" />
-                            <Button Content="文本" Tag="文本" Click="OnInboxFilterClick" />
-                        </StackPanel>
-
-                        <Border x:Name="InboxActionFeedbackBorder"
-                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                CornerRadius="6"
-                                Padding="12,8"
-                                Visibility="Collapsed">
-                            <TextBlock x:Name="InboxActionFeedbackText" FontSize="13" TextWrapping="Wrap" />
                         </Border>
-
-                        <StackPanel x:Name="InboxListHost" Spacing="12" />
                     </StackPanel>
 
                     <!-- 4. 设置页 -->
@@ -450,6 +443,50 @@
                                 <StackPanel x:Name="ExperimentalSourcesHost" Spacing="8" Visibility="Collapsed" />
                             </StackPanel>
                         </Border>
+
+                        <Expander Header="开发连接诊断（HTTPS / WSS 探针）"
+                                  IsExpanded="False"
+                                  HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Stretch">
+                            <StackPanel Spacing="10" Margin="0,8,0,0">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <TextBlock Text="开发连接诊断" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Border x:Name="ProbeBadgeBorder" Background="{ThemeResource SubtleFillColorSecondaryBrush}" CornerRadius="4" Padding="8,2">
+                                        <TextBlock x:Name="ProbeStateBadgeText" Text="未运行" FontSize="11" />
+                                    </Border>
+                                </StackPanel>
+
+                                <TextBlock x:Name="ProbeStatusText"
+                                           Text="M0 诊断宿主未运行。启动后生成临时自签名 CA 与 IP SAN 服务器证书。"
+                                           FontSize="12"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+
+                                <StackPanel Orientation="Horizontal" Spacing="10">
+                                    <TextBox x:Name="ProbePortTextBox" Width="110" Header="诊断端口" Text="8443" />
+                                    <Button x:Name="StartProbeButton" VerticalAlignment="Bottom" Content="启动诊断宿主" Style="{StaticResource AccentButtonStyle}" Click="OnStartProbeClick" />
+                                    <Button x:Name="StopProbeButton" VerticalAlignment="Bottom" Content="停止并释放宿主" IsEnabled="False" Click="OnStopProbeClick" />
+                                    <Button x:Name="CheckProbeHealthButton" VerticalAlignment="Bottom" Content="HTTPS 健康自检" IsEnabled="False" Click="OnCheckProbeHealthClick" />
+                                </StackPanel>
+
+                                <Grid ColumnSpacing="8" RowSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <TextBox x:Name="ProbeCaTextBox" Grid.Row="0" Grid.Column="0" IsReadOnly="True" Header="临时 CA DER (Base64)" PlaceholderText="启动诊断宿主后生成" />
+                                    <Button Grid.Row="0" Grid.Column="1" VerticalAlignment="Bottom" Content="复制 CA" Click="OnCopyProbeCaClick" />
+
+                                    <TextBox x:Name="ProbePinTextBox" Grid.Row="1" Grid.Column="0" IsReadOnly="True" Header="服务器公钥 PIN (SHA-256 SPKI)" PlaceholderText="启动诊断宿主后生成" />
+                                    <Button Grid.Row="1" Grid.Column="1" VerticalAlignment="Bottom" Content="复制 PIN" Click="OnCopyProbePinClick" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
                     </StackPanel>
                 </Grid>
             </ScrollViewer>

@@ -16,7 +16,7 @@ public sealed partial class ScreenShareWindow : Window
 
     public string CurrentState { get; private set; } = "connecting";
 
-    public ScreenShareWindow(string deviceName = "Mate 60 Pro（演示机）", Action<string>? onStopCommand = null)
+    public ScreenShareWindow(string deviceName = "待连接鸿蒙手机", Action<string>? onStopCommand = null)
     {
         InitializeComponent();
         ApplyBrandIcons();
@@ -167,15 +167,6 @@ public sealed partial class ScreenShareWindow : Window
         InvokeStopOnce("已在电脑端主动结束共享");
         ApplyState("stopped", "你已在 Windows 端停止屏幕共享，画面已立即清空。");
     }
-
-    private void OnSimConnectingClick(object sender, RoutedEventArgs e) => ApplyState("connecting", null);
-
-    private void OnSimStreamingClick(object sender, RoutedEventArgs e) => ApplyState("streaming", null);
-
-    private void OnSimRotateClick(object sender, RoutedEventArgs e) => ToggleOrientation();
-
-    private void OnSimFailedClick(object sender, RoutedEventArgs e) =>
-        ApplyState("failed", "模拟媒体流断开或解码器重置失败，画面已清空。");
 
     private void OnWindowClosed(object sender, WindowEventArgs args)
     {

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using HongChuangLink.App.Dialogs;
 using HongChuangLink.App.Models;
@@ -10,6 +11,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
+using Windows.Storage;
 using Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
@@ -22,11 +24,7 @@ public sealed partial class MainWindow : Window
     private readonly DiagnosticsHostService _diagnostics = new();
     private readonly string _receiveRoot = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "HongChuangLink");
-    private List<DeviceRecord> _devices = [];
-    private List<TransferRecord> _transfers = [];
-    private List<InboxRecord> _inboxItems = [];
     private List<NotificationSourceRecord> _notificationSources = [];
-    private string _inboxFilter = "全部";
     private ScreenShareWindow? _screenShareWindow;
     private bool _isClosingCleanedUp;
     private bool _pairDialogOpen;
@@ -48,16 +46,15 @@ public sealed partial class MainWindow : Window
         NetworkInterfaceComboBox.ItemsSource = candidates;
         NetworkInterfaceComboBox.SelectedIndex = candidates.Count > 1 ? 1 : 0;
 
+        PcNameTextBox.Text = Environment.MachineName;
         SaveFolderTextBox.Text = Path.Combine(_receiveRoot, "inbox");
 
-        foreach (var snap in FrontendMockCatalog.AllScenarios)
-        {
-            ScenarioComboBox.Items.Add(new ComboBoxItem { Content = snap.Label, Tag = snap.Key });
-        }
+        _notificationSources = [.. NotificationDefaults.CreateDefault()];
+        RenderNotifications();
 
         Closed += OnMainWindowClosed;
-        ScenarioComboBox.SelectedIndex = 0;
         MainNavView.SelectedItem = NavDevicesItem;
+        RefreshReceivedFiles();
         RefreshProbeUi();
     }
 
@@ -93,383 +90,14 @@ public sealed partial class MainWindow : Window
         {
             RefreshReceivedFiles();
         }
-        else if (tag is "devices" or "transfers")
+        else if (tag == "transfers")
         {
+            RefreshReceivedFiles();
             RefreshReverseShareUi();
         }
-    }
-
-    public void ApplyScenario(string key)
-    {
-        var snap = FrontendMockCatalog.Build(key);
-        ScenarioBannerText.Text = snap.BannerMessage;
-        _devices = [.. snap.Devices];
-        _transfers = [.. snap.Transfers];
-        _inboxItems = [.. snap.InboxItems];
-        _notificationSources = [.. snap.NotificationSources];
-        InboxActionFeedbackBorder.Visibility = Visibility.Collapsed;
-
-        RenderDevices();
-        RenderTransfers();
-        RenderInbox();
-        RenderNotifications();
-    }
-
-    private void RenderDevices()
-    {
-        DevicesListHost.Children.Clear();
-        if (_devices.Count == 0)
+        else if (tag == "devices")
         {
-            var emptyCard = CreateCardBorder();
-            var stack = new StackPanel { Spacing = 10, HorizontalAlignment = HorizontalAlignment.Left };
-            stack.Children.Add(new TextBlock
-            {
-                Text = "尚未配对任何鸿蒙手机",
-                FontSize = 17,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            });
-            stack.Children.Add(new TextBlock
-            {
-                Text = "在同一局域网内点击「显示配对二维码」，用鸿蒙手机扫描一次性短时配对码并确认本机身份。",
-                FontSize = 13,
-                Foreground = SecondaryTextBrush(),
-                TextWrapping = TextWrapping.Wrap,
-            });
-            var pairBtn = new Button
-            {
-                Content = "显示配对二维码",
-                Style = Application.Current.Resources["AccentButtonStyle"] as Style,
-            };
-            pairBtn.Click += OnOpenPairQrClick;
-            stack.Children.Add(pairBtn);
-            emptyCard.Child = stack;
-            DevicesListHost.Children.Add(emptyCard);
-            return;
-        }
-
-        foreach (var dev in _devices)
-        {
-            var card = CreateCardBorder();
-            var root = new Grid { ColumnSpacing = 12 };
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var info = new StackPanel { Spacing = 6 };
-            var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            header.Children.Add(new TextBlock
-            {
-                Text = dev.DisplayName,
-                FontSize = 16,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-            });
-            header.Children.Add(CreateBadge(
-                dev.StatusText,
-                dev.Online ? BrushOf(0x1E, 0x8E, 0x3E) : BrushOf(0xD9, 0x30, 0x25),
-                new SolidColorBrush(Colors.White)));
-            info.Children.Add(header);
-
-            info.Children.Add(new TextBlock
-            {
-                Text = $"设备端点：{dev.Endpoint}    最近活跃：{dev.LastSeen}",
-                FontSize = 12,
-                Foreground = SecondaryTextBrush(),
-            });
-
-            if (!string.IsNullOrWhiteSpace(dev.FailureHint))
-            {
-                info.Children.Add(new TextBlock
-                {
-                    Text = $"{dev.FailureHint} 可重新生成配对码更新地址。",
-                    FontSize = 12,
-                    Foreground = BrushOf(0xFF, 0x6B, 0x6B),
-                    TextWrapping = TextWrapping.Wrap,
-                });
-            }
-
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            if (!dev.Online)
-            {
-                var updateBtn = new Button { Content = "扫码更新地址" };
-                updateBtn.Click += OnOpenPairQrClick;
-                actions.Children.Add(updateBtn);
-            }
-
-            var unpairBtn = new Button { Content = "解除配对" };
-            var targetId = dev.Id;
-            unpairBtn.Click += (_, _) =>
-            {
-                _devices.RemoveAll(d => d.Id == targetId);
-                ScenarioBannerText.Text = $"已解除与 {dev.DisplayName} 的配对并撤销凭证（M0 模拟）。";
-                RenderDevices();
-            };
-            actions.Children.Add(unpairBtn);
-
-            root.Children.Add(info);
-            Grid.SetColumn(actions, 1);
-            root.Children.Add(actions);
-            card.Child = root;
-            DevicesListHost.Children.Add(card);
-        }
-    }
-
-    private void RenderTransfers()
-    {
-        TransfersListHost.Children.Clear();
-        if (_transfers.Count == 0)
-        {
-            var empty = CreateCardBorder();
-            empty.Child = new TextBlock
-            {
-                Text = "当前没有传输任务。配对后可从手机或电脑发起单文件传输与断点续传。",
-                Foreground = SecondaryTextBrush(),
-            };
-            TransfersListHost.Children.Add(empty);
-            return;
-        }
-
-        foreach (var item in _transfers)
-        {
-            var card = CreateCardBorder();
-            var stack = new StackPanel { Spacing = 8 };
-
-            var top = new Grid { ColumnSpacing = 10 };
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            top.Children.Add(CreateBadge(item.DirectionLabel, BrushOf(0x0A, 0x59, 0xF7), new SolidColorBrush(Colors.White)));
-            var titleBlock = new TextBlock
-            {
-                Text = item.FileName,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxLines = 1,
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            ToolTipService.SetToolTip(titleBlock, item.FileName);
-            Grid.SetColumn(titleBlock, 1);
-            top.Children.Add(titleBlock);
-
-            var metaBlock = new TextBlock
-            {
-                Text = $"{item.DeviceName} · {item.SizeText}",
-                FontSize = 12,
-                Foreground = SecondaryTextBrush(),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            Grid.SetColumn(metaBlock, 2);
-            top.Children.Add(metaBlock);
-            stack.Children.Add(top);
-
-            stack.Children.Add(new ProgressBar
-            {
-                Minimum = 0,
-                Maximum = 1.0,
-                Value = item.Progress,
-                ShowPaused = item.StatusCode == "waitingNetwork",
-                ShowError = item.CanRetry,
-            });
-
-            var bottom = new Grid { ColumnSpacing = 10 };
-            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            bottom.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var statusPanel = new StackPanel { Spacing = 4 };
-            Brush phaseColor = item.StatusCode == "verifying"
-                ? BrushOf(0x4C, 0x9A, 0xFF)
-                : (item.StatusCode == "waitingNetwork" ? BrushOf(0xF5, 0x9E, 0x0B) : SecondaryTextBrush());
-            statusPanel.Children.Add(new TextBlock
-            {
-                Text = $"{(int)(item.Progress * 100)}% · {item.PhaseText}",
-                FontSize = 12,
-                FontWeight = item.StatusCode is "verifying" or "waitingNetwork"
-                    ? Microsoft.UI.Text.FontWeights.SemiBold
-                    : Microsoft.UI.Text.FontWeights.Normal,
-                Foreground = phaseColor,
-            });
-            if (!string.IsNullOrWhiteSpace(item.ErrorHint))
-            {
-                statusPanel.Children.Add(new TextBlock
-                {
-                    Text = item.ErrorHint,
-                    FontSize = 12,
-                    Foreground = BrushOf(0xFF, 0x6B, 0x6B),
-                    TextWrapping = TextWrapping.Wrap,
-                });
-            }
-            bottom.Children.Add(statusPanel);
-
-            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            if (item.CanRetry)
-            {
-                var retryBtn = new Button { Content = "重试传输" };
-                var id = item.Id;
-                retryBtn.Click += (_, _) => UpdateTransferState(id, "transferring", "已重新排队续传 · 4.2 MB/s", "", false, true);
-                btnRow.Children.Add(retryBtn);
-            }
-
-            if (item.CanCancel)
-            {
-                var cancelBtn = new Button { Content = "取消" };
-                var id = item.Id;
-                cancelBtn.Click += (_, _) =>
-                {
-                    cancelBtn.IsEnabled = false;
-                    UpdateTransferState(id, "canceled", "已取消", "用户主动取消任务，临时分块已清理。", false, false);
-                };
-                btnRow.Children.Add(cancelBtn);
-            }
-
-            Grid.SetColumn(btnRow, 1);
-            bottom.Children.Add(btnRow);
-            stack.Children.Add(bottom);
-
-            card.Child = stack;
-            TransfersListHost.Children.Add(card);
-        }
-    }
-
-    private void UpdateTransferState(string id, string code, string phase, string error, bool retry, bool cancel)
-    {
-        for (var i = 0; i < _transfers.Count; i++)
-        {
-            if (_transfers[i].Id == id)
-            {
-                _transfers[i] = _transfers[i] with
-                {
-                    StatusCode = code,
-                    PhaseText = phase,
-                    ErrorHint = error,
-                    CanRetry = retry,
-                    CanCancel = cancel,
-                };
-            }
-        }
-
-        RenderTransfers();
-    }
-
-    private void RenderInbox()
-    {
-        InboxListHost.Children.Clear();
-        var filtered = _inboxFilter == "全部"
-            ? _inboxItems
-            : _inboxItems.Where(x => x.Category == _inboxFilter).ToList();
-
-        if (filtered.Count == 0)
-        {
-            var empty = CreateCardBorder();
-            empty.Child = new TextBlock
-            {
-                Text = $"当前「{_inboxFilter}」分类下暂无收件记录。",
-                Foreground = SecondaryTextBrush(),
-            };
-            InboxListHost.Children.Add(empty);
-            return;
-        }
-
-        foreach (var item in filtered)
-        {
-            var card = CreateCardBorder();
-            var grid = new Grid { ColumnSpacing = 12 };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-            var left = new StackPanel { Spacing = 6 };
-            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            head.Children.Add(CreateBadge(item.Category, BrushOf(0x0A, 0x59, 0xF7), new SolidColorBrush(Colors.White)));
-            head.Children.Add(new TextBlock
-            {
-                Text = item.Title,
-                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            head.Children.Add(new TextBlock
-            {
-                Text = $"{item.FromDevice} · {item.ArrivedAt}",
-                FontSize = 12,
-                Foreground = SecondaryTextBrush(),
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            left.Children.Add(head);
-
-            left.Children.Add(new TextBlock
-            {
-                Text = item.PreviewText,
-                FontSize = 14,
-                TextWrapping = TextWrapping.Wrap,
-                IsTextSelectionEnabled = true,
-            });
-
-            if (!string.IsNullOrWhiteSpace(item.SessionExpiryHint))
-            {
-                left.Children.Add(new TextBlock
-                {
-                    Text = item.SessionExpiryHint,
-                    FontSize = 11,
-                    Foreground = BrushOf(0xF5, 0x9E, 0x0B),
-                });
-            }
-
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            if (item.Category is "文本" or "链接")
-            {
-                var copyBtn = new Button
-                {
-                    Content = "复制",
-                    Style = Application.Current.Resources["AccentButtonStyle"] as Style,
-                };
-                var textToCopy = item.PreviewText;
-                var title = item.Title;
-                copyBtn.Click += (_, _) =>
-                {
-                    if (TryCopyTextToClipboard(textToCopy, out var err))
-                    {
-                        ShowInboxFeedback($"已将「{title}」显式复制到 Windows 系统剪贴板。", isError: false);
-                    }
-                    else
-                    {
-                        ShowInboxFeedback($"暂无法写入系统剪贴板（{err}），请重试或直接选中文本复制。", isError: true);
-                    }
-                };
-                actions.Children.Add(copyBtn);
-            }
-
-            if (item.Category == "链接")
-            {
-                var openUrlBtn = new Button { Content = "打开链接" };
-                var url = item.PreviewText;
-                openUrlBtn.Click += async (_, _) =>
-                {
-                    if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
-                    {
-                        await Launcher.LaunchUriAsync(uri);
-                    }
-                };
-                actions.Children.Add(openUrlBtn);
-            }
-
-            if (item.Category is "文件" or "图片")
-            {
-                var folderBtn = new Button { Content = "打开文件夹" };
-                folderBtn.Click += OnOpenSaveFolderClick;
-                actions.Children.Add(folderBtn);
-            }
-
-            var removeBtn = new Button { Content = "清除" };
-            var targetId = item.Id;
-            removeBtn.Click += (_, _) =>
-            {
-                _inboxItems.RemoveAll(x => x.Id == targetId);
-                RenderInbox();
-            };
-            actions.Children.Add(removeBtn);
-
-            grid.Children.Add(left);
-            Grid.SetColumn(actions, 1);
-            grid.Children.Add(actions);
-            card.Child = grid;
-            InboxListHost.Children.Add(card);
+            RefreshReverseShareUi();
         }
     }
 
@@ -508,13 +136,6 @@ public sealed partial class MainWindow : Window
                 OwnNotificationsHost.Children.Add(row);
             }
         }
-    }
-
-    private void ShowInboxFeedback(string message, bool isError)
-    {
-        InboxActionFeedbackText.Text = message;
-        InboxActionFeedbackText.Foreground = isError ? BrushOf(0xFF, 0x6B, 0x6B) : BrushOf(0x34, 0xD3, 0x99);
-        InboxActionFeedbackBorder.Visibility = Visibility.Visible;
     }
 
     private static bool TryCopyTextToClipboard(string text, out string errorReason)
@@ -561,21 +182,42 @@ public sealed partial class MainWindow : Window
         CheckProbeHealthButton.IsEnabled = _diagnostics.IsRunning && !_shareBusy;
         ProbeStateBadgeText.Text = _diagnostics.IsRunning ? $"运行中 ({_diagnostics.EndpointText})" : "未运行";
 
+        var paired = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
+
         if (!_diagnostics.IsRunning)
         {
             PairingSessionSummaryText.Text = "当前连接会话：未启动（点击「生成配对二维码」即可开启收发会话）";
+            ScenarioBannerText.Text = "未启动连接会话 · 点击「配对二维码」开始连接鸿蒙手机";
         }
         else if (_diagnostics.Pairing is null)
         {
-            PairingSessionSummaryText.Text = $"当前连接会话：仅 M0 诊断探针运行中（{_diagnostics.EndpointText}），如需配对收发请先点击「停止连接会话」。";
+            PairingSessionSummaryText.Text = $"当前连接会话：仅诊断探针运行中（{_diagnostics.EndpointText}），如需配对收发请先点击「停止连接会话」。";
+            ScenarioBannerText.Text = $"开发诊断探针运行中（{_diagnostics.EndpointText}）";
         }
-        else if (_diagnostics.Pairing.IsPaired)
+        else if (paired)
         {
             PairingSessionSummaryText.Text = $"当前连接会话：已配对鸿蒙手机（{_diagnostics.EndpointText}），可双向收发文件。";
+            ScenarioBannerText.Text = $"已配对鸿蒙手机（{_diagnostics.EndpointText}）· 可双向收发文件";
         }
         else
         {
             PairingSessionSummaryText.Text = $"当前连接会话：已监听 {_diagnostics.EndpointText}，等待鸿蒙手机扫码确认配对。";
+            ScenarioBannerText.Text = $"监听中（{_diagnostics.EndpointText}）· 等待鸿蒙手机扫码确认";
+        }
+
+        if (paired)
+        {
+            PairedPhoneBadgeBorder.Background = BrushOf(0x1E, 0x8E, 0x3E);
+            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
+            PairedPhoneBadgeText.Text = "已连接会话";
+            PairedPhoneDetailText.Text = $"已配对鸿蒙手机（{_diagnostics.EndpointText}）。点击「停止连接会话」可撤销当前配对凭证。";
+        }
+        else
+        {
+            PairedPhoneBadgeBorder.Background = BrushOf(0x6B, 0x72, 0x80);
+            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
+            PairedPhoneBadgeText.Text = "未配对";
+            PairedPhoneDetailText.Text = "尚未配对鸿蒙手机。点击「配对二维码」用手机扫码确认后即可双向收发文件。";
         }
 
         RefreshReverseShareUi();
@@ -914,6 +556,11 @@ public sealed partial class MainWindow : Window
         MainNavView.SelectedItem = NavDevicesItem;
     }
 
+    private void OnGoToInboxClick(object sender, RoutedEventArgs e)
+    {
+        MainNavView.SelectedItem = NavInboxItem;
+    }
+
     private async void OnStartProbeClick(object sender, RoutedEventArgs e)
     {
         var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
@@ -1038,7 +685,9 @@ public sealed partial class MainWindow : Window
     {
         if (_screenShareWindow is null)
         {
-            var devName = _devices.FirstOrDefault()?.DisplayName ?? "Mate 60 Pro（演示机）";
+            var devName = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true }
+                ? "已配对鸿蒙手机"
+                : "待连接鸿蒙手机";
             _screenShareWindow = new ScreenShareWindow(devName, reason =>
             {
                 DispatcherQueue.TryEnqueue(() =>
@@ -1052,28 +701,11 @@ public sealed partial class MainWindow : Window
         _screenShareWindow.Activate();
     }
 
-    private void OnScenarioSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (ScenarioComboBox.SelectedItem is ComboBoxItem { Tag: string key })
-        {
-            ApplyScenario(key);
-        }
-    }
-
     private void OnNavSelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItem is NavigationViewItem { Tag: string tag })
         {
             SelectNavSection(tag);
-        }
-    }
-
-    private void OnInboxFilterClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string cat })
-        {
-            _inboxFilter = cat;
-            RenderInbox();
         }
     }
 
@@ -1088,20 +720,112 @@ public sealed partial class MainWindow : Window
 
     private void RefreshReceivedFiles()
     {
+        FileInfo[] files;
         try
         {
             var inbox = new DirectoryInfo(Path.Combine(_receiveRoot, "inbox"));
-            var files = inbox.Exists
-                ? inbox.EnumerateFiles().OrderByDescending(file => file.LastWriteTimeUtc).Take(20)
-                    .Select(file => $"{file.Name}  ·  {file.Length:N0} B").ToArray()
-                : [];
-            ReceivedFilesList.ItemsSource = files;
-            ReceivedFilesStatus.Text = files.Length == 0 ? "尚未收到文件" : "最近收到的文件（最多 20 项）";
+            files = inbox.Exists
+                ? inbox.EnumerateFiles().OrderByDescending(file => file.LastWriteTimeUtc).Take(50).ToArray()
+                : Array.Empty<FileInfo>();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ReceivedFilesList.ItemsSource = Array.Empty<string>();
-            ReceivedFilesStatus.Text = "无法读取接收目录";
+            files = Array.Empty<FileInfo>();
+        }
+
+        var summary = files.Length == 0
+            ? "接收目录暂无文件。配对后从鸿蒙手机发送的文件将保存在此处。"
+            : $"共展示最近 {files.Length} 个已接收文件";
+        ReceivedFilesStatus.Text = summary;
+        TransfersInboxSummaryText.Text = summary;
+
+        ReceivedFilesCardsHost.Children.Clear();
+        if (files.Length == 0)
+        {
+            var empty = CreateCardBorder();
+            empty.Child = new TextBlock
+            {
+                Text = summary,
+                FontSize = 13,
+                Foreground = SecondaryTextBrush(),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            ReceivedFilesCardsHost.Children.Add(empty);
+            return;
+        }
+
+        foreach (var file in files)
+        {
+            ReceivedFilesCardsHost.Children.Add(CreateReceivedFileCard(file));
+        }
+    }
+
+    private Border CreateReceivedFileCard(FileInfo file)
+    {
+        var card = CreateCardBorder();
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var info = new StackPanel { Spacing = 6 };
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        head.Children.Add(CreateBadge("文件", BrushOf(0x0A, 0x59, 0xF7), new SolidColorBrush(Colors.White)));
+        var name = new TextBlock
+        {
+            Text = file.Name,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = 1,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        ToolTipService.SetToolTip(name, file.Name);
+        head.Children.Add(name);
+        info.Children.Add(head);
+
+        info.Children.Add(new TextBlock
+        {
+            Text = $"{FormatFileSize(file.Length)}（{file.Length:N0} 字节） · {file.LastWriteTime:yyyy-MM-dd HH:mm:ss}",
+            FontSize = 12,
+            Foreground = SecondaryTextBrush(),
+        });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+        var openFileButton = new Button { Content = "打开文件" };
+        var fullPath = file.FullName;
+        openFileButton.Click += (_, _) => OpenReceivedFile(fullPath);
+        actions.Children.Add(openFileButton);
+
+        var openFolderButton = new Button { Content = "打开目录" };
+        openFolderButton.Click += OnOpenSaveFolderClick;
+        actions.Children.Add(openFolderButton);
+
+        grid.Children.Add(info);
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+        card.Child = grid;
+        return card;
+    }
+
+    private async void OpenReceivedFile(string path)
+    {
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(path);
+            if (await Launcher.LaunchFileAsync(file))
+            {
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or UnauthorizedAccessException or ArgumentException or COMException)
+        {
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
         }
     }
 

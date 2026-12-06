@@ -12,7 +12,6 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
         <!-- 顶部简洁工具栏：小窗口下仍保持停止按钮可见 -->
@@ -34,7 +33,7 @@
                 <Border Background="#2A374E" CornerRadius="4" Padding="8,2">
                     <TextBlock x:Name="StateBadgeText" Text="等待首帧" FontSize="12" Foreground="#90CAF9" />
                 </Border>
-                <TextBlock x:Name="DeviceTitleText" Text="Mate 60 Pro（演示机）" FontSize="12" Foreground="#B0BEC5" VerticalAlignment="Center" />
+                <TextBlock x:Name="DeviceTitleText" Text="待连接鸿蒙手机" FontSize="12" Foreground="#B0BEC5" VerticalAlignment="Center" />
             </StackPanel>
 
             <Button x:Name="FullScreenButton"
@@ -71,7 +70,7 @@
                     <Grid Padding="24">
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="12">
                             <Border Background="#33FFFFFF" CornerRadius="8" Padding="12,6" HorizontalAlignment="Center">
-                                <TextBlock Text="M0 合成测试画面（无敏感内容）" Foreground="White" FontWeight="SemiBold" />
+                                <TextBlock Text="屏幕共享画面舞台" Foreground="White" FontWeight="SemiBold" />
                             </Border>
                             <TextBlock x:Name="FrameSpecText"
                                        Text="720 × 1280 · 竖屏 · 30 fps · 单向无声"
@@ -104,23 +103,12 @@
                            TextAlignment="Center"
                            TextWrapping="Wrap" />
                 <TextBlock x:Name="PlaceholderHintText"
-                           Text="手机已完成系统授权并建立媒体通道，首帧解码完成后自动呈现。"
+                           Text="无声单向投屏媒体流将在 M3 阶段接入，届时手机授权后自动呈现画面。"
                            FontSize="13"
                            Foreground="#90A4AE"
                            TextAlignment="Center"
                            TextWrapping="Wrap" />
             </StackPanel>
         </Grid>
-
-        <!-- 底部 M0 状态预演控制条 -->
-        <Border Grid.Row="2" Background="#161D29" Padding="12,8">
-            <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                <TextBlock Text="M0 预演：" Foreground="#90A4AE" VerticalAlignment="Center" FontSize="12" />
-                <Button Content="等待首帧" FontSize="12" Click="OnSimConnectingClick" />
-                <Button Content="画面到达" FontSize="12" Click="OnSimStreamingClick" />
-                <Button Content="旋转横竖屏" FontSize="12" Click="OnSimRotateClick" />
-                <Button Content="断线/解码失败" FontSize="12" Click="OnSimFailedClick" />
-            </StackPanel>
-        </Border>
     </Grid>
 </Window>
