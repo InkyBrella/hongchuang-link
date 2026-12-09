@@ -350,10 +350,12 @@ export struct DevicesTabView {
           .fontSize(14)
           .fontColor('#182431')
           .fontWeight(FontWeight.Medium)
-        Text(item.isOnline ? '在线' : '已保存配对')
+        Text(this.connectingDeviceId === item.deviceId ? '连接中…' : (item.isOnline ? '● 在线' : '○ 离线'))
           .fontSize(11)
           .fontColor('#FFFFFF')
-          .backgroundColor(item.isOnline ? '#52C41A' : '#8C9AAF')
+          .backgroundColor(this.connectingDeviceId === item.deviceId
+            ? '#0A59F7'
+            : (item.isOnline ? '#1E8E3E' : '#6B7280'))
           .padding({ left: 8, right: 8, top: 3, bottom: 3 })
           .borderRadius(4)
         if (item.isDefault) {
@@ -372,7 +374,7 @@ export struct DevicesTabView {
         .fontSize(12)
         .fontColor('#666666')
         .width('100%')
-      Text(item.lastSeenText)
+      Text(item.isOnline ? '安全控制通道已连接' : item.lastSeenText)
         .fontSize(11)
         .fontColor('#999999')
         .width('100%')
@@ -403,11 +405,6 @@ export struct DevicesTabView {
             .enabled(this.connectingDeviceId.length === 0)
             .onClick(() => { this.connectPaired(item.deviceId); })
         }
-        Button('发送/接收文件')
-          .id(`paired-files-${item.deviceId}`)
-          .fontSize(12)
-          .height(30)
-          .onClick(() => { this.onOpenRoute('PairAndUpload'); })
         Button('删除配对')
           .id(`paired-delete-${item.deviceId}`)
           .fontSize(12)
@@ -538,42 +535,6 @@ export struct DevicesTabView {
       .backgroundColor('#FFFFFF')
       .borderRadius(12)
       .alignItems(HorizontalAlign.Start)
-
-      Column({ space: 10 }) {
-        Text('协同功能')
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
-        Row({ space: 8 }) {
-          Button('接收电脑分享')
-            .id('home-receive-share')
-            .layoutWeight(1)
-            .onClick(() => this.onOpenRoute('ReceiveShare'))
-          Button('发送文件到电脑')
-            .backgroundColor('#E6E8EB')
-            .fontColor('#182431')
-            .layoutWeight(1)
-            .onClick(() => this.onOpenRoute('PairAndUpload'))
-        }
-        .width('100%')
-        Row({ space: 8 }) {
-          Button('文本与剪贴板发送')
-            .id('open-send-confirm')
-            .layoutWeight(1)
-            .onClick(() => this.onOpenRoute('SendConfirm'))
-          Button('共享手机屏幕')
-            .id('open-screen-share')
-            .backgroundColor('#E6E8EB')
-            .fontColor('#182431')
-            .layoutWeight(1)
-            .onClick(() => this.onOpenRoute('ScreenShare'))
-        }
-        .width('100%')
-      }
-      .width('100%')
-      .padding(16)
-      .backgroundColor('#FFFFFF')
-      .borderRadius(12)
-      .alignItems(HorizontalAlign.Start)
     }
     .width('100%')
     .padding(16)
@@ -621,6 +582,44 @@ export struct TransfersTabView {
           .id('transfers-send-file')
           .width('100%')
           .onClick(() => this.onOpenRoute('PairAndUpload'))
+      }
+      .width('100%')
+      .padding(16)
+      .backgroundColor('#FFFFFF')
+      .borderRadius(12)
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 10 }) {
+        Text('文本与剪贴板发送')
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+        Text('将手机剪贴板文本或手动输入的草稿发送到已配对电脑。')
+          .fontSize(13)
+          .fontColor('#666666')
+        Button('文本与剪贴板发送')
+          .id('open-send-confirm')
+          .width('100%')
+          .onClick(() => this.onOpenRoute('SendConfirm'))
+      }
+      .width('100%')
+      .padding(16)
+      .backgroundColor('#FFFFFF')
+      .borderRadius(12)
+      .alignItems(HorizontalAlign.Start)
+
+      Column({ space: 10 }) {
+        Text('共享手机屏幕')
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+        Text('将手机屏幕画面推送到已配对电脑的投屏窗口。')
+          .fontSize(13)
+          .fontColor('#666666')
+        Button('共享手机屏幕')
+          .id('open-screen-share')
+          .width('100%')
+          .backgroundColor('#E6E8EB')
+          .fontColor('#182431')
+          .onClick(() => this.onOpenRoute('ScreenShare'))
       }
       .width('100%')
       .padding(16)

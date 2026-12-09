@@ -257,33 +257,6 @@ public sealed partial class MainWindow : Window
             ScenarioBannerText.Text = $"监听中（{_diagnostics.EndpointText}）· 等待鸿蒙手机扫码确认";
         }
 
-        if (onlineDevices.Count > 0)
-        {
-            var primaryName = string.IsNullOrWhiteSpace(onlineDevices[0].DeviceName)
-                ? "鸿蒙手机"
-                : onlineDevices[0].DeviceName;
-            PairedPhoneBadgeBorder.Background = BrushOf(0x1E, 0x8E, 0x3E);
-            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
-            PairedPhoneBadgeText.Text = onlineDevices.Count == 1 ? "手机在线" : $"在线（{onlineDevices.Count} 台）";
-            PairedPhoneDetailText.Text =
-                $"已在线连接 {primaryName}（{_diagnostics.EndpointText}）· 可双向收发文件";
-        }
-        else if (pairedDevices.Count > 0 || qrSessionPaired)
-        {
-            PairedPhoneBadgeBorder.Background = BrushOf(0x25, 0x63, 0xEB);
-            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
-            PairedPhoneBadgeText.Text = "已配对 · 待重连";
-            PairedPhoneDetailText.Text =
-                $"已保存 {Math.Max(pairedDevices.Count, 1)} 台已授权手机（监听 {_diagnostics.EndpointText}），打开手机端应用将自动恢复在线连接，当前也可直接传输文件。";
-        }
-        else
-        {
-            PairedPhoneBadgeBorder.Background = BrushOf(0x6B, 0x72, 0x80);
-            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
-            PairedPhoneBadgeText.Text = "未配对";
-            PairedPhoneDetailText.Text = "尚未配对鸿蒙手机。点击「配对二维码」用手机扫码确认后即可双向收发文件。";
-        }
-
         RefreshReverseShareUi();
         RefreshDiscoveryUi();
     }
@@ -579,7 +552,9 @@ public sealed partial class MainWindow : Window
 
         var endpoint = string.IsNullOrWhiteSpace(device.IpAddress)
             ? "地址待确认"
-            : $"{device.IpAddress}:{device.HttpsPort}";
+            : device.HttpsPort > 0
+                ? $"{device.IpAddress}:{device.HttpsPort}"
+                : device.IpAddress;
         info.Children.Add(new TextBlock
         {
             Text = $"局域网地址：{endpoint}",
@@ -942,8 +917,6 @@ public sealed partial class MainWindow : Window
         }
 
         ActiveSharePanel.Visibility = shareStatus.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        TransfersCancelShareButton.Visibility = shareStatus.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        TransfersCancelShareButton.IsEnabled = shareStatus.IsActive && !_shareBusy;
 
         if (shareStatus.IsActive)
         {
@@ -953,24 +926,6 @@ public sealed partial class MainWindow : Window
             ActiveShareMetaText.Text = $"大小：{FormatFileSize(sizeVal)}（{sizeVal:N0} 字节）  ·  分块大小：{FormatFileSize(chunkVal)}";
             ActiveShareShaText.Text = $"SHA-256：{shareStatus.Sha256}";
             CancelShareButton.IsEnabled = !_shareBusy;
-            TransfersReverseShareSummaryText.Text =
-                $"正在分享「{shareStatus.FileName}」（{FormatFileSize(sizeVal)}，{sizeVal:N0} 字节），等待已配对鸿蒙手机查找并下载。";
-        }
-        else if (!backendSupported)
-        {
-            TransfersReverseShareSummaryText.Text = hasPending
-                ? $"已选定待确认文件「{_pendingShareFileName}」（{FormatFileSize(_pendingShareFileSize)}）；当前分支尚未合入后端反向分享服务，未发布局域网分享。"
-                : "当前分支尚未合入后端反向分享接口（PublishShareAsync），可先验证选文件与确认交互。";
-        }
-        else if (!paired)
-        {
-            TransfersReverseShareSummaryText.Text = "当前尚未配对鸿蒙手机。配对后可从电脑选择单文件分享至手机下载。";
-        }
-        else
-        {
-            TransfersReverseShareSummaryText.Text = hasPending
-                ? $"已选定待确认文件「{_pendingShareFileName}」（{FormatFileSize(_pendingShareFileSize)}），尚未确认发布。"
-                : "已配对鸿蒙手机，当前暂无生效中的电脑文件分享。";
         }
 
         // Top badge state
@@ -1242,11 +1197,6 @@ public sealed partial class MainWindow : Window
         _reverseShareNotice = string.Empty;
         _reverseShareNoticeIsError = false;
         RefreshProbeUi();
-    }
-
-    private void OnGoToShareWorkspaceClick(object sender, RoutedEventArgs e)
-    {
-        MainNavView.SelectedItem = NavDevicesItem;
     }
 
     private void OnGoToInboxClick(object sender, RoutedEventArgs e)
