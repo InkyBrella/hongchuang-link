@@ -63,6 +63,10 @@ struct Index {
     this.triggerAutoConnect();
   }
 
+  onPageHide(): void {
+    stopDiscoveryResponder();
+  }
+
   aboutToDisappear(): void {
     unsubscribeControlEvents(this.controlEventHandler);
     unsubscribeConnectionNotices(this.connectionNoticeHandler);

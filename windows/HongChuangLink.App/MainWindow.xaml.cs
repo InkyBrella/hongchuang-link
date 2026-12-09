@@ -46,6 +46,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, (string Name, bool IsOnline)> _previousDeviceStates = new(StringComparer.Ordinal);
     private bool _deviceStatesInitialized;
     private readonly DispatcherTimer _connectionNoticeTimer = new();
+    private readonly DispatcherTimer _discoveryPruneTimer = new();
 
     public MainWindow()
     {
@@ -55,6 +56,10 @@ public sealed partial class MainWindow : Window
 
         _connectionNoticeTimer.Interval = TimeSpan.FromSeconds(6);
         _connectionNoticeTimer.Tick += OnConnectionNoticeTimerTick;
+
+        _discoveryPruneTimer.Interval = TimeSpan.FromSeconds(4);
+        _discoveryPruneTimer.Tick += OnDiscoveryPruneTimerTick;
+        _discoveryPruneTimer.Start();
 
         var candidates = DiagnosticsHostService.GetCandidateIpv4Addresses();
         NetworkInterfaceComboBox.ItemsSource = candidates;
@@ -464,6 +469,16 @@ public sealed partial class MainWindow : Window
     {
         _connectionNoticeTimer.Stop();
         ConnectionNoticeBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnDiscoveryPruneTimerTick(object? sender, object e)
+    {
+        if (_isClosingCleanedUp || _discoveryBusy || _discoveredDevices.Count == 0)
+        {
+            return;
+        }
+
+        RefreshDiscoveryUi();
     }
 
     private void OnDismissConnectionNoticeClick(object sender, RoutedEventArgs e)
@@ -1494,6 +1509,7 @@ public sealed partial class MainWindow : Window
 
         _isClosingCleanedUp = true;
         _connectionNoticeTimer.Stop();
+        _discoveryPruneTimer.Stop();
         args.Handled = true;
         try
         {

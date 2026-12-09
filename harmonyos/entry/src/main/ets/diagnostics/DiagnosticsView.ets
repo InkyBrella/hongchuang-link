@@ -6,7 +6,12 @@ import { isWindowsEndpoint, PairingInvitation, PairingPreview, parsePairingCode,
   parsePairingCredential } from '../pairing/PairingCode';
 import { applyHttpsTrust, lanRequestOptions, redeemPairing, windowsConnectionMessage } from '../pairing/PairingConnection';
 import { testM0ControlWebSocket } from '../pairing/M0WebSocketProbe';
-import { PairedComputerRecord, upsertPairedComputerRecord } from '../discovery/DeviceSettingsStore';
+import {
+  loadOrCreateClientInstanceId,
+  PairedComputerRecord,
+  upsertPairedComputerRecord
+} from '../discovery/DeviceSettingsStore';
+import { localPhoneDisplayName } from '../discovery/PairRequestClient';
 import { controlChannelManager } from '../discovery/ControlChannelManager';
 import { UploadPanel } from '../upload/UploadPanel';
 import { DownloadPanel } from '../download/DownloadPanel';
@@ -117,8 +122,17 @@ export struct DiagnosticsView {
     this.isPairing = true;
     this.preview = undefined;
     this.scanStatus = '正在配对…';
+    const pairingContext = this.getUIContext().getHostContext();
+    let clientId = '';
+    if (pairingContext !== undefined) {
+      try {
+        clientId = await loadOrCreateClientInstanceId(pairingContext);
+      } catch (_) {
+        clientId = '';
+      }
+    }
     try {
-      const response = await redeemPairing(invitation);
+      const response = await redeemPairing(invitation, clientId, localPhoneDisplayName(clientId));
       if (response.responseCode === http.ResponseCode.FORBIDDEN) {
         this.scanStatus = '配对码已失效，请在 Windows 上生成新码。';
         return;
