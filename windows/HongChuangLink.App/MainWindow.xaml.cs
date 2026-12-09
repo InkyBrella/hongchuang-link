@@ -364,6 +364,12 @@ public sealed partial class MainWindow : Window
         _discoveredDevices = DiscoveryControlBridge.GetDiscoveredDevices(_diagnostics);
         _pairedDevices = DiscoveryControlBridge.GetPairedDevices(_diagnostics);
 
+        if (_connectingDeviceId is not null &&
+            _pairedDevices.Any(d => string.Equals(d.DeviceId, _connectingDeviceId, StringComparison.Ordinal) && d.IsOnline))
+        {
+            _connectingDeviceId = null;
+        }
+
         UpdateConnectionNotices();
 
         RenderPendingPairRequests();
@@ -524,10 +530,10 @@ public sealed partial class MainWindow : Window
         return $" · 请求将于 {expiresAt.ToLocalTime():HH:mm:ss} 过期";
     }
 
+    private string _lastNearbySignature = "<uninitialized>";
+
     private void RenderDiscoveredDevices()
     {
-        NearbyDevicesHost.Children.Clear();
-
         var scanningEnabled = _connectionPreferences.AutoScanEnabled;
         AutoScanBadgeBorder.Background = scanningEnabled ? BrushOf(0x1E, 0x8E, 0x3E) : BrushOf(0x6B, 0x72, 0x80);
         AutoScanBadgeText.Foreground = new SolidColorBrush(Colors.White);
@@ -540,6 +546,15 @@ public sealed partial class MainWindow : Window
             : "当前版本尚未启用局域网自动发现。仍可通过「生成配对二维码」，在手机端扫码完成连接。";
         NearbyDevicesEmptyText.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
+        var signature = string.Join("\n", visible.Select(d =>
+            $"{d.InstanceId}|{d.DeviceName}|{d.Platform}|{d.IpAddress}|{d.HttpsPort}"));
+        if (string.Equals(_lastNearbySignature, signature, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _lastNearbySignature = signature;
+        NearbyDevicesHost.Children.Clear();
         foreach (var device in visible)
         {
             NearbyDevicesHost.Children.Add(CreateDiscoveredDeviceCard(device));
@@ -596,116 +611,237 @@ public sealed partial class MainWindow : Window
         return card;
     }
 
+    private sealed class PairedDeviceCardRefs
+    {
+        public Border Card = null!;
+        public TextBlock NameText = null!;
+        public Border StatusBadge = null!;
+        public TextBlock StatusBadgeText = null!;
+        public Border DefaultBadge = null!;
+        public TextBlock EndpointText = null!;
+        public TextBlock TimeText = null!;
+        public Button SetDefaultButton = null!;
+        public Button ConnectButton = null!;
+        public Button DisconnectButton = null!;
+        public Button RevokeButton = null!;
+        public string CurrentName = string.Empty;
+    }
+
+    private readonly Dictionary<string, PairedDeviceCardRefs> _pairedCardCache = new(StringComparer.Ordinal);
+
     private void RenderPairedDevices()
     {
-        PairedDevicesHost.Children.Clear();
         PairedDevicesCountText.Text = $"{_pairedDevices.Count} 台";
         PairedDevicesEmptyText.Visibility = _pairedDevices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
-        foreach (var device in _pairedDevices)
+        var presentIds = new HashSet<string>(_pairedDevices.Select(d => d.DeviceId), StringComparer.Ordinal);
+        foreach (var staleId in _pairedCardCache.Keys.Where(id => !presentIds.Contains(id)).ToList())
         {
-            PairedDevicesHost.Children.Add(CreatePairedDeviceCard(device));
+            PairedDevicesHost.Children.Remove(_pairedCardCache[staleId].Card);
+            _pairedCardCache.Remove(staleId);
+        }
+
+        for (var i = 0; i < _pairedDevices.Count; i++)
+        {
+            var device = _pairedDevices[i];
+            if (!_pairedCardCache.TryGetValue(device.DeviceId, out var refs))
+            {
+                refs = CreatePairedDeviceCardRefs(device);
+                _pairedCardCache[device.DeviceId] = refs;
+            }
+
+            var currentIndex = PairedDevicesHost.Children.IndexOf(refs.Card);
+            if (currentIndex < 0)
+            {
+                PairedDevicesHost.Children.Insert(i, refs.Card);
+            }
+            else if (currentIndex != i)
+            {
+                PairedDevicesHost.Children.RemoveAt(currentIndex);
+                PairedDevicesHost.Children.Insert(i, refs.Card);
+            }
+
+            var displayName = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName;
+            refs.CurrentName = displayName;
+            if (refs.NameText.Text != displayName)
+            {
+                refs.NameText.Text = displayName;
+            }
+
+            var statusText = device.IsOnline ? "在线" : "离线";
+            if (refs.StatusBadgeText.Text != statusText)
+            {
+                refs.StatusBadgeText.Text = statusText;
+                refs.StatusBadge.Background = device.IsOnline
+                    ? BrushOf(0x1E, 0x8E, 0x3E)
+                    : BrushOf(0x6B, 0x72, 0x80);
+            }
+
+            var showDefaultBadge = device.IsDefault;
+            var defaultBadgeVisibility = showDefaultBadge ? Visibility.Visible : Visibility.Collapsed;
+            if (refs.DefaultBadge.Visibility != defaultBadgeVisibility)
+            {
+                refs.DefaultBadge.Visibility = defaultBadgeVisibility;
+            }
+
+            var platformText = string.IsNullOrWhiteSpace(device.Platform) ? "HarmonyOS" : device.Platform;
+            var ipText = string.IsNullOrWhiteSpace(device.LastKnownIp) ? "上次地址未知" : device.LastKnownIp;
+            var endpointText = $"{platformText} · 上次连接 IP：{ipText}";
+            if (refs.EndpointText.Text != endpointText)
+            {
+                refs.EndpointText.Text = endpointText;
+            }
+
+            var timeParts = new List<string>();
+            if (device.LastSeenUtc != default)
+            {
+                timeParts.Add($"最近连接 {device.LastSeenUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
+            }
+            if (device.PairedAtUtc != default)
+            {
+                timeParts.Add($"授权于 {device.PairedAtUtc.ToLocalTime():yyyy-MM-dd}");
+            }
+            var timeText = string.Join(" · ", timeParts);
+            if (refs.TimeText.Text != timeText)
+            {
+                refs.TimeText.Text = timeText;
+            }
+            var timeVisibility = timeParts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (refs.TimeText.Visibility != timeVisibility)
+            {
+                refs.TimeText.Visibility = timeVisibility;
+            }
+
+            var setDefaultVisibility = _pairedDevices.Count > 1 && !device.IsDefault
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            if (refs.SetDefaultButton.Visibility != setDefaultVisibility)
+            {
+                refs.SetDefaultButton.Visibility = setDefaultVisibility;
+            }
+
+            var isConnectingThis = string.Equals(_connectingDeviceId, device.DeviceId, StringComparison.Ordinal);
+            var connectLabel = isConnectingThis ? "连接中…" : "连接";
+            if (refs.ConnectButton.Content as string != connectLabel)
+            {
+                refs.ConnectButton.Content = connectLabel;
+            }
+            var canConnect = !device.IsOnline && _connectingDeviceId is null && !_discoveryBusy;
+            if (refs.ConnectButton.IsEnabled != canConnect)
+            {
+                refs.ConnectButton.IsEnabled = canConnect;
+            }
+
+            var canDisconnect = device.IsOnline && _connectingDeviceId is null && !_discoveryBusy;
+            if (refs.DisconnectButton.IsEnabled != canDisconnect)
+            {
+                refs.DisconnectButton.IsEnabled = canDisconnect;
+            }
+
+            var canRevoke = !_discoveryBusy;
+            if (refs.RevokeButton.IsEnabled != canRevoke)
+            {
+                refs.RevokeButton.IsEnabled = canRevoke;
+            }
         }
     }
 
-    private Border CreatePairedDeviceCard(PairedDeviceSnapshot device)
+    private PairedDeviceCardRefs CreatePairedDeviceCardRefs(PairedDeviceSnapshot device)
     {
-        var card = CreateCardBorder();
-        card.Padding = new Thickness(14, 12, 14, 12);
+        var refs = new PairedDeviceCardRefs();
+        var deviceId = device.DeviceId;
+        refs.CurrentName = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName;
+
+        refs.Card = CreateCardBorder();
+        refs.Card.Padding = new Thickness(14, 12, 14, 12);
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         var info = new StackPanel { Spacing = 4 };
         var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        head.Children.Add(new TextBlock
+        refs.NameText = new TextBlock
         {
             Text = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-        head.Children.Add(device.IsOnline
-            ? CreateBadge("在线", BrushOf(0x1E, 0x8E, 0x3E), new SolidColorBrush(Colors.White))
-            : CreateBadge("离线", BrushOf(0x6B, 0x72, 0x80), new SolidColorBrush(Colors.White)));
-        if (device.IsDefault)
+        };
+        head.Children.Add(refs.NameText);
+
+        refs.StatusBadgeText = new TextBlock
         {
-            head.Children.Add(CreateBadge("★ 默认设备", BrushOf(0xF5, 0xA6, 0x23), new SolidColorBrush(Colors.White)));
-        }
+            Text = device.IsOnline ? "在线" : "离线",
+            Foreground = new SolidColorBrush(Colors.White),
+        };
+        refs.StatusBadge = CreateBadge(
+            refs.StatusBadgeText,
+            device.IsOnline ? BrushOf(0x1E, 0x8E, 0x3E) : BrushOf(0x6B, 0x72, 0x80));
+        head.Children.Add(refs.StatusBadge);
+
+        refs.DefaultBadge = CreateBadge("★ 默认设备", BrushOf(0xF5, 0xA6, 0x23), new SolidColorBrush(Colors.White));
+        refs.DefaultBadge.Visibility = device.IsDefault ? Visibility.Visible : Visibility.Collapsed;
+        head.Children.Add(refs.DefaultBadge);
 
         info.Children.Add(head);
 
-        var platformText = string.IsNullOrWhiteSpace(device.Platform) ? "HarmonyOS" : device.Platform;
-        var ipText = string.IsNullOrWhiteSpace(device.LastKnownIp) ? "上次地址未知" : device.LastKnownIp;
-        info.Children.Add(new TextBlock
+        refs.EndpointText = new TextBlock
         {
-            Text = $"{platformText} · 上次连接 IP：{ipText}",
+            Text = $"{(string.IsNullOrWhiteSpace(device.Platform) ? "HarmonyOS" : device.Platform)} · 上次连接 IP：{(string.IsNullOrWhiteSpace(device.LastKnownIp) ? "上次地址未知" : device.LastKnownIp)}",
             FontSize = 12,
             Foreground = SecondaryTextBrush(),
-        });
+        };
+        info.Children.Add(refs.EndpointText);
 
-        var timeParts = new List<string>();
-        if (device.LastSeenUtc != default)
+        refs.TimeText = new TextBlock
         {
-            timeParts.Add($"最近连接 {device.LastSeenUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}");
-        }
-        if (device.PairedAtUtc != default)
-        {
-            timeParts.Add($"授权于 {device.PairedAtUtc.ToLocalTime():yyyy-MM-dd}");
-        }
-        if (timeParts.Count > 0)
-        {
-            info.Children.Add(new TextBlock
-            {
-                Text = string.Join(" · ", timeParts),
-                FontSize = 11,
-                Foreground = SecondaryTextBrush(),
-            });
-        }
+            Text = string.Empty,
+            FontSize = 11,
+            Foreground = SecondaryTextBrush(),
+        };
+        info.Children.Add(refs.TimeText);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        if (_pairedDevices.Count > 1 && !device.IsDefault)
-        {
-            var setDefaultButton = new Button { Content = "设为默认" };
-            var deviceId = device.DeviceId;
-            setDefaultButton.Click += async (_, _) => await SetDefaultDeviceAsync(deviceId);
-            actions.Children.Add(setDefaultButton);
-        }
 
-        var isConnectingThis = string.Equals(_connectingDeviceId, device.DeviceId, StringComparison.Ordinal);
-        var connectButton = new Button
+        refs.SetDefaultButton = new Button
         {
-            Content = isConnectingThis ? "连接中…" : "连接",
+            Content = "设为默认",
+            Visibility = _pairedDevices.Count > 1 && !device.IsDefault ? Visibility.Visible : Visibility.Collapsed,
+        };
+        refs.SetDefaultButton.Click += async (_, _) => await SetDefaultDeviceAsync(deviceId);
+        actions.Children.Add(refs.SetDefaultButton);
+
+        refs.ConnectButton = new Button
+        {
+            Content = "连接",
             IsEnabled = !device.IsOnline && _connectingDeviceId is null && !_discoveryBusy,
         };
-        var targetId = device.DeviceId;
-        var targetName = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName;
-        connectButton.Click += async (_, _) => await ConnectPairedDeviceAsync(targetId, targetName);
-        actions.Children.Add(connectButton);
+        refs.ConnectButton.Click += async (_, _) => await ConnectPairedDeviceAsync(deviceId, refs.CurrentName);
+        actions.Children.Add(refs.ConnectButton);
 
-        var disconnectButton = new Button
+        refs.DisconnectButton = new Button
         {
             Content = "断开连接",
             IsEnabled = device.IsOnline && _connectingDeviceId is null && !_discoveryBusy,
         };
-        disconnectButton.Click += async (_, _) => await DisconnectPairedDeviceAsync(targetId, targetName);
-        actions.Children.Add(disconnectButton);
+        refs.DisconnectButton.Click += async (_, _) => await DisconnectPairedDeviceAsync(deviceId, refs.CurrentName);
+        actions.Children.Add(refs.DisconnectButton);
 
-        var revokeButton = new Button
+        refs.RevokeButton = new Button
         {
             Content = "删除配对并撤销授权",
             IsEnabled = _connectingDeviceId is null && !_discoveryBusy,
             Background = BrushOf(0xC0, 0x28, 0x28),
             Foreground = new SolidColorBrush(Colors.White),
         };
-        revokeButton.Click += async (_, _) => await RevokeDeviceAsync(targetId);
-        actions.Children.Add(revokeButton);
+        refs.RevokeButton.Click += async (_, _) => await RevokeDeviceAsync(deviceId);
+        actions.Children.Add(refs.RevokeButton);
 
         grid.Children.Add(info);
         Grid.SetColumn(actions, 1);
         grid.Children.Add(actions);
-        card.Child = grid;
-        return card;
+        refs.Card.Child = grid;
+        return refs;
     }
 
     private async Task SetDefaultDeviceAsync(string deviceId)
@@ -1618,13 +1754,16 @@ public sealed partial class MainWindow : Window
         Application.Current.Resources["TextFillColorSecondaryBrush"] as Brush
         ?? new SolidColorBrush(Color.FromArgb(255, 150, 160, 175));
 
-    private static Border CreateBadge(string text, SolidColorBrush bg, SolidColorBrush fg) => new()
+    private static Border CreateBadge(string text, SolidColorBrush bg, SolidColorBrush fg) =>
+        CreateBadge(new TextBlock { Text = text, FontSize = 11, Foreground = fg }, bg);
+
+    private static Border CreateBadge(UIElement content, SolidColorBrush bg) => new()
     {
         Background = bg,
         CornerRadius = new CornerRadius(4),
         Padding = new Thickness(8, 2, 8, 2),
         VerticalAlignment = VerticalAlignment.Center,
-        Child = new TextBlock { Text = text, FontSize = 11, Foreground = fg },
+        Child = content,
     };
 
     private static SolidColorBrush BrushOf(byte r, byte g, byte b) =>
