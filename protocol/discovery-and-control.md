@@ -95,6 +95,16 @@ Windows 宿主在 `%LOCALAPPDATA%\HongChuangLink`（测试可注入目录）持�
 
 电脑端调用 `ApprovePairRequestAsync(requestId)` 允许后，宿主生成持久设备凭证写入设备表。**首次**轮询返回 `approved` 及一次性明文 `deviceId` + `credential`，随后立即擦除内存中的明文凭证；再次轮询返回 `redeemed` 且不含 `credential`，防止重放窃取。未知 `requestId` 返回 404。
 
+## GET /v1/devices/self
+
+携带 `Authorization: Bearer <credential>` 请求，用于手机在建立持久控制通道前验证当前凭证仍有效并刷新电脑身份。有效返回 200：
+
+```json
+{ "deviceId": "...", "serverId": "...", "deviceName": "我的电脑" }
+```
+
+未携带凭证、凭证无效或设备已被撤销时返回 `401 { "code": "unauthorized" }`。手机据此在电脑撤销设备或更换身份时及时清理本地记录。
+
 ## DELETE /v1/devices/{deviceId}
 
 需 `Authorization: Bearer <credential>` 认证。成功返回 200 `{ "removed": "<deviceId>" }`。宿主立即：

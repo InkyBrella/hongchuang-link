@@ -176,6 +176,32 @@ public static class ProbeHost
             spkiSha256 = context.Identity.ServerPublicKeyPin
         }, UploadJson));
 
+        app.MapGet("/v1/devices/self", (HttpContext http) =>
+        {
+            http.Response.Headers.CacheControl = "no-store";
+            string? credential = null;
+            var authorization = http.Request.Headers.Authorization;
+            if (authorization is { Count: > 0 } && authorization.ToString() is { Length: > 7 } header &&
+                header.AsSpan(0, 7).Equals("Bearer ", StringComparison.OrdinalIgnoreCase))
+            {
+                credential = header[7..];
+            }
+
+            if (credential is null || !Authorize(credential) ||
+                devices.FindDeviceIdByCredential(credential) is not { } deviceId)
+            {
+                return Results.Json(new { code = "unauthorized" }, UploadJson, statusCode: 401);
+            }
+
+            devices.MarkSeen(deviceId, http.Connection.RemoteIpAddress?.ToString());
+            return Results.Json(new
+            {
+                deviceId,
+                serverId = context.Identity.ServerId,
+                deviceName = context.DeviceName
+            }, UploadJson);
+        });
+
         app.MapPost("/v1/pair/requests", async (HttpContext http) =>
         {
             http.Response.Headers.CacheControl = "no-store";

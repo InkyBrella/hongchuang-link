@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { savePairingForDevice } from '../pairing/PairingAsset';
@@ -148,6 +149,11 @@ async function performRequest(url: string, method: rcp.HttpMethod, headers: rcp.
   }
 }
 
+export function localPhoneDisplayName(): string {
+  const candidate = (deviceInfo.marketName || deviceInfo.productModel || '').trim();
+  return candidate.length > 0 ? candidate : 'HarmonyOS 手机';
+}
+
 export async function fetchDiscoverInfo(address: string, port: number): Promise<DiscoverHostInfo> {
   const url = 'https://' + address + ':' + String(port) + '/v1/discover/info';
   const headers: rcp.RequestHeaders = {};
@@ -178,7 +184,8 @@ export async function submitPairRequest(info: DiscoverHostInfo, clientName: stri
   const caPem = derToPem(info.caDer);
   const url = 'https://' + info.address + ':' + String(info.httpsPort) + '/v1/pair/requests';
   const headers: rcp.RequestHeaders = { 'Content-Type': 'application/json' };
-  const body: PairRequestBody = { clientName, platform: 'harmonyos' };
+  const resolvedName = clientName.length === 0 || clientName === 'HarmonyOS 手机' ? localPhoneDisplayName() : clientName;
+  const body: PairRequestBody = { clientName: resolvedName, platform: 'harmonyos' };
   const response = await performRequest(url, 'POST', headers, JSON.stringify(body), caPem, info.spkiSha256, true);
   if (response.statusCode !== 201) {
     throw new Error('电脑拒绝了配对请求。');
