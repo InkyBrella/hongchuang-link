@@ -2,6 +2,7 @@ import { common } from '@kit.AbilityKit';
 import {
   loadAutoConnectMode,
   loadAutoScanEnabled,
+  loadOrCreateClientInstanceId,
   loadPairedComputerRecords,
   PairedComputerRecord,
   removePairedComputerRecord,
@@ -18,6 +19,7 @@ import {
 import {
   DiscoverHostInfo,
   fetchDiscoverInfo,
+  localPhoneDisplayName,
   pollPairRequestOnce,
   submitPairRequest
 } from '../discovery/PairRequestClient';
@@ -218,7 +220,8 @@ export async function syncDiscoveryResponder(context: common.Context): Promise<v
   } catch (_) {
     knownIps.length = 0;
   }
-  await syncPhoneDiscoveryResponder(autoScanEnabled, knownIps);
+  const clientId = await loadOrCreateClientInstanceId(context);
+  await syncPhoneDiscoveryResponder(autoScanEnabled, knownIps, clientId);
 }
 
 export function stopDiscoveryResponder(): void {
@@ -251,6 +254,7 @@ export async function scanNearbyComputers(context: common.Context): Promise<Scan
   }
   const knownIps: string[] = [];
   const pairedServerIds: string[] = [];
+  const pairedEndpoints: Set<string> = new Set<string>();
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
     if (record.address.length > 0 && knownIps.indexOf(record.address) < 0) {
@@ -259,12 +263,20 @@ export async function scanNearbyComputers(context: common.Context): Promise<Scan
     if (record.serverId.length > 0 && pairedServerIds.indexOf(record.serverId) < 0) {
       pairedServerIds.push(record.serverId);
     }
+    pairedEndpoints.add(record.address + ':' + String(record.port));
+  }
+
+  let clientId = '';
+  try {
+    clientId = await loadOrCreateClientInstanceId(context);
+  } catch (_) {
+    clientId = '';
   }
 
   discoveredHosts.clear();
   let discovered: DiscoveredComputerInfo[];
   try {
-    discovered = await discoverNearbyComputers(knownIps, pairedServerIds);
+    discovered = await discoverNearbyComputers(knownIps, pairedServerIds, clientId);
   } catch (_) {
     return { computers: [], statusText: '扫描附近电脑时出现异常，请确认已授予局域网权限后重试。', isError: true };
   }
@@ -272,13 +284,22 @@ export async function scanNearbyComputers(context: common.Context): Promise<Scan
   for (let index = 0; index < discovered.length; index++) {
     const info = discovered[index];
     discoveredHosts.set(info.instanceId, discoveredToHostInfo(info));
-    computers.push(discoveredToNearbyItem(info));
+    const alreadyPaired = info.isPaired ||
+      (info.serverId.length > 0 && pairedServerIds.indexOf(info.serverId) >= 0) ||
+      pairedEndpoints.has(info.address + ':' + String(info.httpsPort));
+    if (!alreadyPaired) {
+      computers.push(discoveredToNearbyItem(info));
+    }
+  }
+  let statusText = '';
+  if (computers.length === 0) {
+    statusText = discovered.length > 0
+      ? '附近未发现新的未配对电脑（已连接过的电脑已在下方列表显示）。'
+      : '附近暂未发现可连接的电脑。请确认电脑端已启动鸿窗互联并处于同一局域网，或使用「扫码配对」。';
   }
   return {
     computers: computers,
-    statusText: computers.length === 0
-      ? '附近暂未发现可连接的电脑。请确认电脑端已启动鸿窗互联并处于同一局域网，或使用「扫码配对」。'
-      : '',
+    statusText: statusText,
     isError: false
   };
 }
@@ -301,7 +322,7 @@ export async function requestConnection(target: NearbyComputerItem): Promise<Out
     };
   }
   try {
-    const ticket = await submitPairRequest(hostInfo, 'HarmonyOS 手机');
+    const ticket = await submitPairRequest(hostInfo, localPhoneDisplayName());
     return {
       active: true,
       targetName: hostInfo.deviceName.length > 0 ? hostInfo.deviceName : target.deviceName,
