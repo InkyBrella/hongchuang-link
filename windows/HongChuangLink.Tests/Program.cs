@@ -735,6 +735,11 @@ static async Task RunPersistentTestsAsync(CancellationToken token)
         var victimDeviceId = Field(victimApproved.Body, "deviceId")!;
         Require(devices.GetDevices().Count == 2, "victim device added before HTTP revoke");
 
+        var victimSelfBefore = await SendAsync(authClient, Authorized(HttpMethod.Get,
+            new Uri(origin, "/v1/devices/self"), Field(victimApproved.Body, "credential")!), token);
+        Require(victimSelfBefore.Status == HttpStatusCode.OK &&
+            victimSelfBefore.Body.Contains(victimDeviceId), "GET /v1/devices/self returns current device");
+
         var victimDelete = await SendAsync(authClient, Authorized(HttpMethod.Delete,
             new Uri(origin, $"/v1/devices/{victimDeviceId}"), survivorCredential), token);
         Require(victimDelete.Status == HttpStatusCode.OK, "authenticated DELETE revokes victim device");
@@ -742,6 +747,10 @@ static async Task RunPersistentTestsAsync(CancellationToken token)
         var victimCredentialRejected = await SendAsync(authClient,
             Authorized(HttpMethod.Get, new Uri(origin, "/v1/offers"), Field(victimApproved.Body, "credential")!), token);
         Require(victimCredentialRejected.Status == HttpStatusCode.Unauthorized, "HTTP-revoked credential rejected");
+
+        var victimSelfAfter = await SendAsync(authClient, Authorized(HttpMethod.Get,
+            new Uri(origin, "/v1/devices/self"), Field(victimApproved.Body, "credential")!), token);
+        Require(victimSelfAfter.Status == HttpStatusCode.Unauthorized, "GET /v1/devices/self rejects revoked credential");
 
         var anonymousDelete = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Delete,
             new Uri(origin, $"/v1/devices/{victimDeviceId}")), token);

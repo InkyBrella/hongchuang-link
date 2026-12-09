@@ -1,14 +1,17 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { webSocket } from '@kit.NetworkKit';
-import { loadStoredPairingByDevice } from '../pairing/PairingAsset';
+import { http, webSocket } from '@kit.NetworkKit';
+import { loadStoredPairingByDevice, StoredPairing } from '../pairing/PairingAsset';
+import { pairedTransferRequest } from '../pairing/PairingConnection';
 import {
   AutoConnectMode,
   loadAutoConnectMode,
   loadPairedComputerRecords,
   PairedComputerRecord,
-  removePairedComputerRecord
+  removePairedComputerRecord,
+  updatePairedComputerMeta
 } from './DeviceSettingsStore';
+import { localPhoneDisplayName } from './PairRequestClient';
 
 interface ControlAuthHeader {
   Authorization: string;
@@ -24,14 +27,31 @@ interface ControlPingFrame {
   ts: number;
 }
 
+interface ControlHelloFrame {
+  type: string;
+  deviceName: string;
+}
+
+interface DeviceSelfPayload {
+  deviceId?: string;
+  serverId?: string;
+  deviceName?: string;
+}
+
 type OnlineListener = (deviceId: string, online: boolean) => void;
 type RevokedListener = (deviceId: string) => void;
 
+export type ConnectOutcome = 'connected' | 'revoked' | 'unreachable';
+export type OnlineTransitionListener = (deviceId: string, deviceName: string, online: boolean, isAuto: boolean) => void;
+
 const pingIntervalMs = 20000;
+const reconnectIntervalMs = 5000;
+const openTimeoutMs = 5000;
 
 class ControlConnection {
   readonly deviceId: string;
   readonly socket: webSocket.WebSocket;
+  deviceName: string = '';
   pingTimer: number = -1;
   closed: boolean = false;
 
@@ -44,9 +64,12 @@ class ControlConnection {
 export class ControlChannelManager {
   private static instance: ControlChannelManager | undefined = undefined;
   private readonly connections: Map<string, ControlConnection> = new Map<string, ControlConnection>();
+  private readonly connecting: Set<string> = new Set<string>();
   private readonly online: Map<string, boolean> = new Map<string, boolean>();
   private readonly onlineListeners: OnlineListener[] = [];
   private readonly revokedListeners: RevokedListener[] = [];
+  private readonly onlineTransitionListeners: OnlineTransitionListener[] = [];
+  private reconnectTimer: number = -1;
   private context: common.Context | undefined = undefined;
 
   static shared(): ControlChannelManager {
@@ -68,6 +91,17 @@ export class ControlChannelManager {
     this.revokedListeners.push(listener);
   }
 
+  onOnlineTransition(listener: OnlineTransitionListener): void {
+    this.onlineTransitionListeners.push(listener);
+  }
+
+  offOnlineTransition(listener: OnlineTransitionListener): void {
+    const index = this.onlineTransitionListeners.indexOf(listener);
+    if (index >= 0) {
+      this.onlineTransitionListeners.splice(index, 1);
+    }
+  }
+
   private notifyOnline(deviceId: string, online: boolean): void {
     this.online.set(deviceId, online);
     for (let index = 0; index < this.onlineListeners.length; index++) {
@@ -78,6 +112,12 @@ export class ControlChannelManager {
   private notifyRevoked(deviceId: string): void {
     for (let index = 0; index < this.revokedListeners.length; index++) {
       this.revokedListeners[index](deviceId);
+    }
+  }
+
+  private notifyOnlineTransition(deviceId: string, deviceName: string, online: boolean, isAuto: boolean): void {
+    for (let index = 0; index < this.onlineTransitionListeners.length; index++) {
+      this.onlineTransitionListeners[index](deviceId, deviceName, online, isAuto);
     }
   }
 
@@ -99,62 +139,133 @@ export class ControlChannelManager {
   }
 
   async connectComputer(context: common.Context, deviceId: string): Promise<boolean> {
+    return (await this.connectComputerDetailed(context, deviceId, false)) === 'connected';
+  }
+
+  async connectComputerDetailed(context: common.Context, deviceId: string,
+    isAuto: boolean = false): Promise<ConnectOutcome> {
     this.context = context;
-    if (this.connections.has(deviceId)) {
-      return true;
+    if (this.isComputerOnline(deviceId)) {
+      return 'connected';
     }
-    const pairing = await loadStoredPairingByDevice(deviceId);
-    if (pairing === undefined) {
-      return false;
+    if (this.connecting.has(deviceId)) {
+      return 'unreachable';
     }
-    let caPath = '';
+    this.connecting.add(deviceId);
     try {
-      caPath = this.writeCa(context, deviceId, pairing.caDer);
-    } catch (_) {
-      return false;
-    }
-    const authHeader: ControlAuthHeader = { Authorization: 'Bearer ' + pairing.credential };
-    const ws = webSocket.createWebSocket();
-    const connection = new ControlConnection(deviceId, ws);
-    this.connections.set(deviceId, connection);
-
-    ws.on('open', () => {
-      if (connection.closed) {
-        return;
+      const pairing: StoredPairing | undefined = await loadStoredPairingByDevice(deviceId);
+      if (pairing === undefined) {
+        return 'unreachable';
       }
-      this.notifyOnline(deviceId, true);
-      if (connection.pingTimer < 0) {
-        connection.pingTimer = setInterval(() => {
-          this.sendPing(connection);
-        }, pingIntervalMs);
+      let selfResponseCode = 0;
+      let resolvedName = '';
+      let resolvedServerId = '';
+      try {
+        const selfResponse = await pairedTransferRequest(pairing, http.RequestMethod.GET, '/v1/devices/self',
+          undefined, 4000, 0);
+        selfResponseCode = selfResponse.responseCode;
+        if (selfResponseCode === 200 && typeof selfResponse.result === 'string') {
+          const selfPayload = JSON.parse(selfResponse.result) as DeviceSelfPayload | null;
+          if (selfPayload !== null) {
+            resolvedName = typeof selfPayload.deviceName === 'string' ? selfPayload.deviceName : '';
+            resolvedServerId = typeof selfPayload.serverId === 'string' ? selfPayload.serverId : '';
+          }
+        }
+      } catch (_) {
+        return 'unreachable';
       }
-    });
-    ws.on('message', (error, data) => {
-      if (error !== undefined && error !== null) {
-        return;
+      if (selfResponseCode === 401) {
+        this.disconnectComputer(deviceId);
+        await removePairedComputerRecord(context, deviceId);
+        this.notifyRevoked(deviceId);
+        return 'revoked';
       }
-      this.handleFrame(deviceId, data);
-    });
-    ws.on('close', () => {
-      this.teardown(connection);
-    });
-    ws.on('error', () => {
-      this.teardown(connection);
-    });
-
-    try {
-      const created = await ws.connect('wss://' + pairing.address + ':' + pairing.port + '/v1/control',
-        { header: authHeader, caPath: caPath, proxy: 'no-proxy' });
-      if (!created) {
+      if (selfResponseCode === 200) {
+        try {
+          await updatePairedComputerMeta(context, deviceId, resolvedName, resolvedServerId, Date.now());
+        } catch (_) {
+        }
+      }
+      let caPath = '';
+      try {
+        caPath = this.writeCa(context, deviceId, pairing.caDer);
+      } catch (_) {
+        return 'unreachable';
+      }
+      const authHeader: ControlAuthHeader = { Authorization: 'Bearer ' + pairing.credential };
+      const ws = webSocket.createWebSocket();
+      const connection = new ControlConnection(deviceId, ws);
+      connection.deviceName = resolvedName.length > 0 ? resolvedName : 'Windows 电脑';
+      this.connections.set(deviceId, connection);
+      const displayName = localPhoneDisplayName();
+      const opened = new Promise<boolean>((resolve: (value: boolean) => void) => {
+        let settled = false;
+        const settle = (value: boolean): void => {
+          if (!settled) {
+            settled = true;
+            resolve(value);
+          }
+        };
+        const timer: number = setTimeout(() => {
+          settle(false);
+        }, openTimeoutMs);
+        ws.on('open', () => {
+          clearTimeout(timer);
+          if (connection.closed) {
+            settle(false);
+            return;
+          }
+          this.notifyOnline(deviceId, true);
+          if (connection.pingTimer < 0) {
+            connection.pingTimer = setInterval(() => {
+              this.sendPing(connection);
+            }, pingIntervalMs);
+          }
+          const hello: ControlHelloFrame = { type: 'hello', deviceName: displayName };
+          ws.send(JSON.stringify(hello)).catch(() => {
+          });
+          this.notifyOnlineTransition(deviceId, connection.deviceName, true, isAuto);
+          settle(true);
+        });
+        ws.on('message', (error, data) => {
+          if (error !== undefined && error !== null) {
+            return;
+          }
+          this.handleFrame(deviceId, data);
+        });
+        ws.on('close', () => {
+          clearTimeout(timer);
+          this.teardown(connection);
+          settle(false);
+        });
+        ws.on('error', () => {
+          clearTimeout(timer);
+          this.teardown(connection);
+          settle(false);
+        });
+      });
+      try {
+        const created = await ws.connect('wss://' + pairing.address + ':' + pairing.port + '/v1/control',
+          { header: authHeader, caPath: caPath, proxy: 'no-proxy' });
+        if (!created) {
+          this.teardown(connection);
+          return 'unreachable';
+        }
+      } catch (_) {
         this.teardown(connection);
-        return false;
+        return 'unreachable';
       }
-    } catch (_) {
-      this.teardown(connection);
-      return false;
+      const didOpen = await opened;
+      if (!didOpen) {
+        this.teardown(connection);
+        ws.close({ code: 1000, reason: 'connect timeout' }).catch(() => {
+        });
+        return 'unreachable';
+      }
+      return 'connected';
+    } finally {
+      this.connecting.delete(deviceId);
     }
-
-    return true;
   }
 
   private sendPing(connection: ControlConnection): void {
@@ -182,7 +293,14 @@ export class ControlChannelManager {
     }
     if (frame.type === 'revoked') {
       const revokedId = typeof frame.deviceId === 'string' ? frame.deviceId : deviceId;
-      this.disconnectComputer(revokedId);
+      const targetConn = this.connections.get(revokedId);
+      if (targetConn !== undefined) {
+        this.teardown(targetConn, true);
+        targetConn.socket.close({ code: 1000, reason: 'revoked' }).catch(() => {
+        });
+      } else {
+        this.notifyOnline(revokedId, false);
+      }
       if (this.context !== undefined) {
         removePairedComputerRecord(this.context, revokedId).catch(() => {
         });
@@ -191,7 +309,7 @@ export class ControlChannelManager {
     }
   }
 
-  private teardown(connection: ControlConnection): void {
+  private teardown(connection: ControlConnection, suppressTransition: boolean = false): void {
     if (connection.closed) {
       return;
     }
@@ -203,7 +321,11 @@ export class ControlChannelManager {
     const current = this.connections.get(connection.deviceId);
     if (current === connection) {
       this.connections.delete(connection.deviceId);
+      const wasOnline = this.online.get(connection.deviceId) === true;
       this.notifyOnline(connection.deviceId, false);
+      if (wasOnline && !suppressTransition) {
+        this.notifyOnlineTransition(connection.deviceId, connection.deviceName, false, false);
+      }
     }
   }
 
@@ -228,13 +350,34 @@ export class ControlChannelManager {
     }
   }
 
-  async applyAutoConnectPolicy(context: common.Context): Promise<void> {
-    this.context = context;
+  private stopReconnectLoop(): void {
+    if (this.reconnectTimer >= 0) {
+      clearInterval(this.reconnectTimer);
+      this.reconnectTimer = -1;
+    }
+  }
+
+  private ensureReconnectLoop(context: common.Context): void {
+    if (this.reconnectTimer >= 0) {
+      return;
+    }
+    this.reconnectTimer = setInterval(() => {
+      this.reconnectTick(context).catch(() => {
+      });
+    }, reconnectIntervalMs);
+  }
+
+  private async reconnectTick(context: common.Context): Promise<void> {
     const mode: AutoConnectMode = await loadAutoConnectMode(context);
     if (mode === 'never') {
+      this.stopReconnectLoop();
       this.disconnectAll();
       return;
     }
+    await this.reconcileConnections(context, mode);
+  }
+
+  private async reconcileConnections(context: common.Context, mode: AutoConnectMode): Promise<void> {
     const records: PairedComputerRecord[] = await loadPairedComputerRecords(context);
     const wanted: Set<string> = new Set<string>();
     for (let index = 0; index < records.length; index++) {
@@ -258,9 +401,24 @@ export class ControlChannelManager {
     });
     for (let index = 0; index < targets.length; index++) {
       if (!this.connections.has(targets[index])) {
-        await this.connectComputer(context, targets[index]).catch(() => false);
+        try {
+          await this.connectComputerDetailed(context, targets[index], true);
+        } catch (_) {
+        }
       }
     }
+  }
+
+  async applyAutoConnectPolicy(context: common.Context): Promise<void> {
+    this.context = context;
+    const mode: AutoConnectMode = await loadAutoConnectMode(context);
+    if (mode === 'never') {
+      this.stopReconnectLoop();
+      this.disconnectAll();
+      return;
+    }
+    this.ensureReconnectLoop(context);
+    await this.reconcileConnections(context, mode);
   }
 }
 

@@ -109,26 +109,71 @@ export async function loadPairedComputerRecords(context: common.Context): Promis
   const store = await openStore(context);
   const raw = await store.get(pairedComputersKey, '');
   const records = typeof raw === 'string' ? parseRecords(raw) : [];
-  if (records.length > 0) {
-    return records;
+  const summary = await loadPairingSummary().catch(() => undefined);
+  if (summary !== undefined) {
+    let hasSummary = false;
+    for (let index = 0; index < records.length; index++) {
+      if (records[index].deviceId === summary.deviceId) {
+        hasSummary = true;
+        break;
+      }
+    }
+    if (!hasSummary) {
+      const retained: PairedComputerRecord[] = [];
+      for (let index = 0; index < records.length; index++) {
+        const record = records[index];
+        if (record.address === summary.address && record.port === summary.port) {
+          continue;
+        }
+        retained.push(withDefault(record, false));
+      }
+      const migrated: PairedComputerRecord = {
+        deviceId: summary.deviceId,
+        deviceName: 'Windows 电脑',
+        address: summary.address,
+        port: summary.port,
+        serverId: '',
+        caDer: summary.caDer,
+        pin: summary.pin,
+        isDefault: true,
+        lastSeenMs: Date.now()
+      };
+      retained.push(migrated);
+      await writeRecords(context, retained);
+      return retained;
+    }
   }
-  const summary = await loadPairingSummary();
-  if (summary === undefined) {
-    return [];
+  return records;
+}
+
+export async function updatePairedComputerMeta(context: common.Context, deviceId: string, deviceName: string,
+  serverId: string, lastSeenMs: number): Promise<void> {
+  const records = await loadPairedComputerRecords(context);
+  let changed = false;
+  const next: PairedComputerRecord[] = [];
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.deviceId === deviceId) {
+      const updated: PairedComputerRecord = {
+        deviceId: record.deviceId,
+        deviceName,
+        address: record.address,
+        port: record.port,
+        serverId,
+        caDer: record.caDer,
+        pin: record.pin,
+        isDefault: record.isDefault,
+        lastSeenMs
+      };
+      next.push(updated);
+      changed = true;
+    } else {
+      next.push(record);
+    }
   }
-  const migrated: PairedComputerRecord = {
-    deviceId: summary.deviceId,
-    deviceName: 'Windows 电脑',
-    address: summary.address,
-    port: summary.port,
-    serverId: '',
-    caDer: summary.caDer,
-    pin: summary.pin,
-    isDefault: true,
-    lastSeenMs: 0
-  };
-  await writeRecords(context, [migrated]);
-  return [migrated];
+  if (changed) {
+    await writeRecords(context, next);
+  }
 }
 
 export async function upsertPairedComputerRecord(context: common.Context,
