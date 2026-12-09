@@ -141,6 +141,7 @@ export struct DevicesTabView {
 
   private onPairingChanged(): void {
     this.reloadPaired();
+    this.prunePairedFromNearby();
   }
 
   private hostContext(): common.Context | undefined {
@@ -157,10 +158,35 @@ export struct DevicesTabView {
     if (this.autoScanEnabled && this.nearbyComputers.length === 0 && !this.scanning) {
       this.startScan();
     }
+    this.prunePairedFromNearby();
   }
 
   private async reloadPaired(): Promise<void> {
     this.pairedComputers = await loadPairedComputers(this.hostContext());
+    this.prunePairedFromNearby();
+  }
+
+  private prunePairedFromNearby(): void {
+    const pairedEndpoints: Set<string> = new Set<string>();
+    for (let index = 0; index < this.pairedComputers.length; index++) {
+      pairedEndpoints.add(this.pairedComputers[index].endpoint);
+    }
+    if (this.pairedEndpoint.length > 0) {
+      pairedEndpoints.add(this.pairedEndpoint);
+    }
+    const filtered: NearbyComputerItem[] = [];
+    for (let index = 0; index < this.nearbyComputers.length; index++) {
+      const item = this.nearbyComputers[index];
+      if (!item.isPaired && !pairedEndpoints.has(item.address + ':' + String(item.port))) {
+        filtered.push(item);
+      }
+    }
+    if (filtered.length !== this.nearbyComputers.length) {
+      this.nearbyComputers = filtered;
+      if (filtered.length === 0 && !this.scanFailed) {
+        this.scanStatus = '附近未发现新的未配对电脑（已连接过的电脑已在下方列表显示）。';
+      }
+    }
   }
 
   private async startScan(): Promise<void> {
@@ -178,6 +204,7 @@ export struct DevicesTabView {
     this.nearbyComputers = result.computers;
     this.scanStatus = result.statusText;
     this.scanFailed = result.isError;
+    this.prunePairedFromNearby();
     this.scanning = false;
   }
 
@@ -504,7 +531,7 @@ export struct DevicesTabView {
         } else if (this.nearbyComputers.length > 0) {
           ForEach(this.nearbyComputers, (item: NearbyComputerItem) => {
             this.NearbyRow(item)
-          }, (item: NearbyComputerItem) => item.instanceId)
+          }, (item: NearbyComputerItem) => item.instanceId + '|' + item.deviceName + '|' + item.address + ':' + String(item.port) + '|' + (item.isPaired ? '1' : '0'))
         } else {
           Text(this.scanStatus.length > 0
             ? this.scanStatus
@@ -528,7 +555,7 @@ export struct DevicesTabView {
         if (this.pairedComputers.length > 0) {
           ForEach(this.pairedComputers, (item: PairedComputerItem) => {
             this.PairedRow(item)
-          }, (item: PairedComputerItem) => item.deviceId)
+          }, (item: PairedComputerItem) => item.deviceId + '|' + (item.isOnline ? '1' : '0') + '|' + (this.connectingDeviceId === item.deviceId ? '1' : '0') + '|' + (item.isDefault ? '1' : '0') + '|' + item.deviceName + '|' + item.endpoint + '|' + item.lastSeenText + '|' + String(this.pairedComputers.length))
         } else {
           Text('还没有已保存的配对电脑。完成一次扫码配对或连接审批后，电脑会保存在这里，重启后无需重新扫码。')
             .id('devices-paired-empty')
