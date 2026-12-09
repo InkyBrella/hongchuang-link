@@ -21,6 +21,19 @@ export interface NotificationSourceItem {
   enabled: boolean;
 }
 
+export interface AutoConnectOption {
+  mode: string;
+  label: string;
+}
+
+export function createAutoConnectOptions(): AutoConnectOption[] {
+  return [
+    { mode: 'never', label: '从不自动连接' },
+    { mode: 'defaultOnly', label: '仅默认设备' },
+    { mode: 'allPaired', label: '所有已配对设备' }
+  ];
+}
+
 function makeNotification(id: string, title: string, subtitle: string, stateLabel: string,
   canToggle: boolean, enabled: boolean): NotificationSourceItem {
   return {

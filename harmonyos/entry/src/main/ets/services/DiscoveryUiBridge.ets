@@ -1,0 +1,447 @@
+import { common } from '@kit.AbilityKit';
+import {
+  loadAutoConnectMode,
+  loadAutoScanEnabled,
+  loadPairedComputerRecords,
+  PairedComputerRecord,
+  removePairedComputerRecord,
+  saveAutoConnectMode,
+  saveAutoScanEnabled,
+  setDefaultPairedComputer
+} from '../discovery/DeviceSettingsStore';
+import {
+  DiscoveredComputerInfo,
+  discoverNearbyComputers
+} from '../discovery/LanDiscoveryManager';
+import {
+  DiscoverHostInfo,
+  fetchDiscoverInfo,
+  pollPairRequestOnce,
+  submitPairRequest
+} from '../discovery/PairRequestClient';
+import { controlChannelManager } from '../discovery/ControlChannelManager';
+
+export type AutoConnectMode = 'never' | 'defaultOnly' | 'allPaired';
+
+export interface NearbyComputerItem {
+  instanceId: string;
+  deviceName: string;
+  address: string;
+  port: number;
+  isPaired: boolean;
+}
+
+export interface PairedComputerItem {
+  deviceId: string;
+  deviceName: string;
+  endpoint: string;
+  isDefault: boolean;
+  isOnline: boolean;
+  lastSeenText: string;
+}
+
+export interface OutgoingPairRequestState {
+  active: boolean;
+  targetName: string;
+  targetEndpoint: string;
+  verificationCode: string;
+  statusText: string;
+  isError: boolean;
+  requestId: string;
+  targetInstanceId: string;
+}
+
+export interface DiscoveryPreferences {
+  autoScanEnabled: boolean;
+  autoConnectMode: AutoConnectMode;
+}
+
+export interface ScanComputersResult {
+  computers: NearbyComputerItem[];
+  statusText: string;
+  isError: boolean;
+}
+
+export interface DiscoveryActionResult {
+  success: boolean;
+  statusText: string;
+  isError: boolean;
+}
+
+type ControlEventCallback = () => void;
+
+const discoveredHosts: Map<string, DiscoverHostInfo> = new Map<string, DiscoverHostInfo>();
+const controlEventListeners: ControlEventCallback[] = [];
+let controlEventsBound: boolean = false;
+
+function normalizeAutoConnectMode(value: string): AutoConnectMode {
+  if (value === 'never' || value === 'allPaired' || value === 'defaultOnly') {
+    return value;
+  }
+  return 'defaultOnly';
+}
+
+function toAutoConnectMode(mode: string): AutoConnectMode {
+  return normalizeAutoConnectMode(mode);
+}
+
+function padTwo(value: number): string {
+  return value < 10 ? '0' + String(value) : String(value);
+}
+
+function formatLastSeen(lastSeenMs: number): string {
+  if (lastSeenMs <= 0) {
+    return '尚未在此设备上记录最近在线时间';
+  }
+  const date = new Date(lastSeenMs);
+  return '最近在线：' + String(date.getFullYear()) + '-' + padTwo(date.getMonth() + 1) + '-' + padTwo(date.getDate()) +
+    ' ' + padTwo(date.getHours()) + ':' + padTwo(date.getMinutes());
+}
+
+function recordToPairedItem(record: PairedComputerRecord): PairedComputerItem {
+  const online = controlChannelManager().isComputerOnline(record.deviceId);
+  return {
+    deviceId: record.deviceId,
+    deviceName: record.deviceName.length > 0 ? record.deviceName : 'Windows 电脑',
+    endpoint: record.address + ':' + record.port,
+    isDefault: record.isDefault,
+    isOnline: online,
+    lastSeenText: online ? '当前已建立控制连接' : formatLastSeen(record.lastSeenMs)
+  };
+}
+
+function discoveredToHostInfo(info: DiscoveredComputerInfo): DiscoverHostInfo {
+  return {
+    address: info.address,
+    version: 1,
+    serverId: info.serverId,
+    deviceName: info.deviceName,
+    platform: info.platform,
+    httpsPort: info.httpsPort,
+    caDer: info.caDer,
+    spkiSha256: info.spkiSha256
+  };
+}
+
+function discoveredToNearbyItem(info: DiscoveredComputerInfo): NearbyComputerItem {
+  return {
+    instanceId: info.instanceId,
+    deviceName: info.deviceName.length > 0 ? info.deviceName : 'Windows 电脑',
+    address: info.address,
+    port: info.httpsPort,
+    isPaired: info.isPaired
+  };
+}
+
+async function resolveHostInfo(target: NearbyComputerItem): Promise<DiscoverHostInfo> {
+  const cached = discoveredHosts.get(target.instanceId);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const fetched = await fetchDiscoverInfo(target.address, target.port);
+  discoveredHosts.set(target.instanceId, fetched);
+  return fetched;
+}
+
+export async function loadDiscoveryPreferences(context: common.Context): Promise<DiscoveryPreferences> {
+  try {
+    const autoScanEnabled = await loadAutoScanEnabled(context);
+    const mode = await loadAutoConnectMode(context);
+    return { autoScanEnabled: autoScanEnabled, autoConnectMode: toAutoConnectMode(mode) };
+  } catch (_) {
+    return { autoScanEnabled: true, autoConnectMode: 'defaultOnly' };
+  }
+}
+
+export async function saveDiscoveryPreferences(context: common.Context,
+  prefs: DiscoveryPreferences): Promise<void> {
+  const mode: AutoConnectMode = normalizeAutoConnectMode(prefs.autoConnectMode);
+  try {
+    await saveAutoScanEnabled(context, prefs.autoScanEnabled);
+    await saveAutoConnectMode(context, mode);
+  } catch (error) {
+    throw new Error('无法保存设备发现设置：' + String(error));
+  }
+  await controlChannelManager().applyAutoConnectPolicy(context);
+}
+
+export async function loadPairedComputers(context?: common.Context): Promise<PairedComputerItem[]> {
+  if (context === undefined) {
+    return [];
+  }
+  let records: PairedComputerRecord[];
+  try {
+    records = await loadPairedComputerRecords(context);
+  } catch (_) {
+    return [];
+  }
+  const items: PairedComputerItem[] = [];
+  for (let index = 0; index < records.length; index++) {
+    items.push(recordToPairedItem(records[index]));
+  }
+  return items;
+}
+
+export async function scanNearbyComputers(context: common.Context): Promise<ScanComputersResult> {
+  let records: PairedComputerRecord[] = [];
+  try {
+    records = await loadPairedComputerRecords(context);
+  } catch (_) {
+    records = [];
+  }
+  const knownIps: string[] = [];
+  const pairedServerIds: string[] = [];
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.address.length > 0 && knownIps.indexOf(record.address) < 0) {
+      knownIps.push(record.address);
+    }
+    if (record.serverId.length > 0 && pairedServerIds.indexOf(record.serverId) < 0) {
+      pairedServerIds.push(record.serverId);
+    }
+  }
+
+  discoveredHosts.clear();
+  let discovered: DiscoveredComputerInfo[];
+  try {
+    discovered = await discoverNearbyComputers(knownIps, pairedServerIds);
+  } catch (_) {
+    return { computers: [], statusText: '扫描附近电脑时出现异常，请确认已授予局域网权限后重试。', isError: true };
+  }
+  const computers: NearbyComputerItem[] = [];
+  for (let index = 0; index < discovered.length; index++) {
+    const info = discovered[index];
+    discoveredHosts.set(info.instanceId, discoveredToHostInfo(info));
+    computers.push(discoveredToNearbyItem(info));
+  }
+  return {
+    computers: computers,
+    statusText: computers.length === 0
+      ? '附近暂未发现可连接的电脑。请确认电脑端已启动鸿窗互联并处于同一局域网，或使用「扫码配对」。'
+      : '',
+    isError: false
+  };
+}
+
+export async function requestConnection(target: NearbyComputerItem): Promise<OutgoingPairRequestState> {
+  const endpoint = target.address + ':' + String(target.port);
+  let hostInfo: DiscoverHostInfo;
+  try {
+    hostInfo = await resolveHostInfo(target);
+  } catch (_) {
+    return {
+      active: false,
+      targetName: target.deviceName,
+      targetEndpoint: endpoint,
+      verificationCode: '',
+      statusText: '无法读取该电脑的连接信息，请重新扫描后再试。',
+      isError: true,
+      requestId: '',
+      targetInstanceId: target.instanceId
+    };
+  }
+  try {
+    const ticket = await submitPairRequest(hostInfo, 'HarmonyOS 手机');
+    return {
+      active: true,
+      targetName: hostInfo.deviceName.length > 0 ? hostInfo.deviceName : target.deviceName,
+      targetEndpoint: endpoint,
+      verificationCode: ticket.verificationCode,
+      statusText: '请在电脑端核对核验码并点击「允许连接」。',
+      isError: false,
+      requestId: ticket.requestId,
+      targetInstanceId: target.instanceId
+    };
+  } catch (_) {
+    return {
+      active: false,
+      targetName: target.deviceName,
+      targetEndpoint: endpoint,
+      verificationCode: '',
+      statusText: '发起连接请求失败，请确认电脑端仍在等待连接后重试。',
+      isError: true,
+      requestId: '',
+      targetInstanceId: target.instanceId
+    };
+  }
+}
+
+export async function pollOutgoingRequest(context: common.Context,
+  state: OutgoingPairRequestState): Promise<OutgoingPairRequestState> {
+  if (!state.active || state.requestId.length === 0) {
+    return state;
+  }
+  const hostInfo = discoveredHosts.get(state.targetInstanceId);
+  if (hostInfo === undefined) {
+    return {
+      active: false,
+      targetName: state.targetName,
+      targetEndpoint: state.targetEndpoint,
+      verificationCode: state.verificationCode,
+      statusText: '连接信息已失效，请重新扫描后再试。',
+      isError: true,
+      requestId: state.requestId,
+      targetInstanceId: state.targetInstanceId
+    };
+  }
+  let status = '';
+  try {
+    const result = await pollPairRequestOnce(context, hostInfo, state.requestId);
+    status = result.status;
+  } catch (_) {
+    return {
+      active: true,
+      targetName: state.targetName,
+      targetEndpoint: state.targetEndpoint,
+      verificationCode: state.verificationCode,
+      statusText: '暂时无法获取电脑端确认状态，正在继续重试…',
+      isError: false,
+      requestId: state.requestId,
+      targetInstanceId: state.targetInstanceId
+    };
+  }
+
+  if (status === 'approved') {
+    await controlChannelManager().applyAutoConnectPolicy(context);
+    return {
+      active: false,
+      targetName: state.targetName,
+      targetEndpoint: state.targetEndpoint,
+      verificationCode: state.verificationCode,
+      statusText: '电脑端已允许连接，已建立安全控制通道。',
+      isError: false,
+      requestId: state.requestId,
+      targetInstanceId: state.targetInstanceId
+    };
+  }
+  if (status === 'pending') {
+    return {
+      active: true,
+      targetName: state.targetName,
+      targetEndpoint: state.targetEndpoint,
+      verificationCode: state.verificationCode,
+      statusText: '已提交连接请求，正在等待电脑端核对核验码…',
+      isError: false,
+      requestId: state.requestId,
+      targetInstanceId: state.targetInstanceId
+    };
+  }
+
+  let message = '电脑端处理了该连接请求，请刷新已配对设备。';
+  if (status === 'rejected') {
+    message = '电脑端已拒绝本次连接请求。';
+  } else if (status === 'expired') {
+    message = '连接请求已超时，请重新发起。';
+  } else if (status === 'redeemed') {
+    message = '该连接请求已完成兑换，请刷新已配对设备。';
+  }
+  return {
+    active: false,
+    targetName: state.targetName,
+    targetEndpoint: state.targetEndpoint,
+    verificationCode: state.verificationCode,
+    statusText: message,
+    isError: true,
+    requestId: state.requestId,
+    targetInstanceId: state.targetInstanceId
+  };
+}
+
+export function cancelOutgoingRequest(state: OutgoingPairRequestState): OutgoingPairRequestState {
+  return {
+    active: false,
+    targetName: state.targetName,
+    targetEndpoint: state.targetEndpoint,
+    verificationCode: '',
+    statusText: '已取消等待电脑端确认。',
+    isError: false,
+    requestId: state.requestId,
+    targetInstanceId: state.targetInstanceId
+  };
+}
+
+export async function setDefaultComputer(context: common.Context,
+  deviceId: string): Promise<DiscoveryActionResult> {
+  if (deviceId.length === 0) {
+    return { success: false, statusText: '未找到要设为默认的电脑。', isError: true };
+  }
+  let applied = false;
+  try {
+    applied = await setDefaultPairedComputer(context, deviceId);
+  } catch (_) {
+    return { success: false, statusText: '保存默认电脑失败，请稍后重试。', isError: true };
+  }
+  if (!applied) {
+    return { success: false, statusText: '未找到该电脑的配对记录，无法设为默认。', isError: true };
+  }
+  await controlChannelManager().applyAutoConnectPolicy(context);
+  return { success: true, statusText: '已将这台电脑设为默认电脑。', isError: false };
+}
+
+export async function removePairedComputer(context: common.Context,
+  deviceId: string): Promise<DiscoveryActionResult> {
+  if (deviceId.length === 0) {
+    return { success: false, statusText: '未找到要删除的配对电脑。', isError: true };
+  }
+  try {
+    controlChannelManager().disconnectComputer(deviceId);
+    await removePairedComputerRecord(context, deviceId);
+  } catch (_) {
+    return { success: false, statusText: '删除配对时出现异常，请稍后重试。', isError: true };
+  }
+  await controlChannelManager().applyAutoConnectPolicy(context);
+  return { success: true, statusText: '已删除配对并断开与该电脑的连接。', isError: false };
+}
+
+export async function connectComputer(context: common.Context, deviceId: string): Promise<DiscoveryActionResult> {
+  if (deviceId.length === 0) {
+    return { success: false, statusText: '未找到要连接的电脑。', isError: true };
+  }
+  const connected = await controlChannelManager().connectComputer(context, deviceId).catch(() => false);
+  if (!connected) {
+    return { success: false, statusText: '无法连接该电脑，请确认电脑端在线后重试。', isError: true };
+  }
+  return { success: true, statusText: '已手动建立与该电脑的控制连接。', isError: false };
+}
+
+export function disconnectComputer(deviceId: string): DiscoveryActionResult {
+  if (deviceId.length === 0) {
+    return { success: false, statusText: '未找到要断开的电脑。', isError: true };
+  }
+  controlChannelManager().disconnectComputer(deviceId);
+  return { success: true, statusText: '已断开与该电脑的控制连接。', isError: false };
+}
+
+export async function syncAutoConnect(context: common.Context): Promise<void> {
+  await controlChannelManager().applyAutoConnectPolicy(context);
+}
+
+export function subscribeControlEvents(onStateChanged: () => void): void {
+  if (controlEventListeners.indexOf(onStateChanged) < 0) {
+    controlEventListeners.push(onStateChanged);
+  }
+  if (controlEventsBound) {
+    return;
+  }
+  controlEventsBound = true;
+  const manager = controlChannelManager();
+  manager.onOnlineChanged((_deviceId: string, _online: boolean) => {
+    notifyControlEvents();
+  });
+  manager.onRevoked((_deviceId: string) => {
+    notifyControlEvents();
+  });
+}
+
+export function unsubscribeControlEvents(onStateChanged: () => void): void {
+  const index = controlEventListeners.indexOf(onStateChanged);
+  if (index >= 0) {
+    controlEventListeners.splice(index, 1);
+  }
+}
+
+function notifyControlEvents(): void {
+  for (let index = 0; index < controlEventListeners.length; index++) {
+    controlEventListeners[index]();
+  }
+}
