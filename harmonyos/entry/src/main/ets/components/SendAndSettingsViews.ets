@@ -212,7 +212,7 @@ export struct SettingsPrivacyView {
         Row({ space: 8 }) {
           ForEach(this.autoConnectOptions, (option: AutoConnectOption) => {
             this.ModeSegment(option)
-          }, (option: AutoConnectOption) => option.mode)
+          }, (option: AutoConnectOption) => option.mode + '|' + (this.autoConnectMode === option.mode ? '1' : '0'))
         }
         .width('100%')
 

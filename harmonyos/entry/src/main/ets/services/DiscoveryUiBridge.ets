@@ -26,7 +26,7 @@ import {
   submitPairRequest
 } from '../discovery/PairRequestClient';
 import { ConnectOutcome, controlChannelManager } from '../discovery/ControlChannelManager';
-import { loadStoredPairingByDevice, removeStoredPairingByDevice } from '../pairing/PairingAsset';
+import { loadPairingSummary, loadStoredPairingByDevice, removeStoredPairingByDevice } from '../pairing/PairingAsset';
 import { pairedTransferRequest } from '../pairing/PairingConnection';
 
 export type AutoConnectMode = 'never' | 'defaultOnly' | 'allPaired';
@@ -84,6 +84,8 @@ export type ConnectionNoticeCallback = (kind: ConnectionNoticeKind, message: str
 type ControlEventCallback = () => void;
 
 const discoveredHosts: Map<string, DiscoverHostInfo> = new Map<string, DiscoverHostInfo>();
+const cachedPairedServerIds: Set<string> = new Set<string>();
+const cachedPairedEndpoints: Set<string> = new Set<string>();
 const controlEventListeners: ControlEventCallback[] = [];
 let controlEventsBound: boolean = false;
 
@@ -116,6 +118,18 @@ const revokedNoticeListener = (deviceId: string): void => {
 function dispatchConnectionNotice(kind: ConnectionNoticeKind, message: string): void {
   for (let index = 0; index < connectionNoticeListeners.length; index++) {
     connectionNoticeListeners[index](kind, message);
+  }
+}
+
+function syncCachedPairedSets(records: PairedComputerRecord[]): void {
+  cachedPairedServerIds.clear();
+  cachedPairedEndpoints.clear();
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index];
+    if (record.serverId.length > 0) {
+      cachedPairedServerIds.add(record.serverId);
+    }
+    cachedPairedEndpoints.add(record.address + ':' + String(record.port));
   }
 }
 
@@ -249,6 +263,20 @@ export async function loadPairedComputers(context?: common.Context): Promise<Pai
   } catch (_) {
     return [];
   }
+  if (records.length > 0) {
+    syncCachedPairedSets(records);
+  } else {
+    let summaryLoaded = false;
+    try {
+      const summary = await loadPairingSummary();
+      summaryLoaded = summary !== undefined;
+    } catch (_) {
+      summaryLoaded = false;
+    }
+    if (!summaryLoaded) {
+      syncCachedPairedSets(records);
+    }
+  }
   const items: PairedComputerItem[] = [];
   for (let index = 0; index < records.length; index++) {
     items.push(recordToPairedItem(records[index]));
@@ -266,6 +294,24 @@ export async function scanNearbyComputers(context: common.Context): Promise<Scan
   const knownIps: string[] = [];
   const pairedServerIds: string[] = [];
   const pairedEndpoints: Set<string> = new Set<string>();
+  try {
+    const summary = await loadPairingSummary();
+    if (summary !== undefined) {
+      pairedEndpoints.add(summary.address + ':' + String(summary.port));
+    }
+  } catch (_) {
+  }
+  if (records.length > 0) {
+    syncCachedPairedSets(records);
+  }
+  cachedPairedServerIds.forEach((serverId: string) => {
+    if (pairedServerIds.indexOf(serverId) < 0) {
+      pairedServerIds.push(serverId);
+    }
+  });
+  cachedPairedEndpoints.forEach((endpoint: string) => {
+    pairedEndpoints.add(endpoint);
+  });
   for (let index = 0; index < records.length; index++) {
     const record = records[index];
     if (record.address.length > 0 && knownIps.indexOf(record.address) < 0) {
@@ -484,6 +530,8 @@ export async function removePairedComputer(context: common.Context,
     }
     await removeStoredPairingByDevice(deviceId).catch(() => {});
     await removePairedComputerRecord(context, deviceId);
+    const remaining = await loadPairedComputerRecords(context).catch((): PairedComputerRecord[] => []);
+    syncCachedPairedSets(remaining);
   } catch (_) {
     return { success: false, statusText: '删除配对时出现异常，请稍后重试。', isError: true };
   }
@@ -542,6 +590,8 @@ export function subscribeControlEvents(onStateChanged: () => void): void {
     notifyControlEvents();
   });
   manager.onRevoked((_deviceId: string) => {
+    cachedPairedServerIds.clear();
+    cachedPairedEndpoints.clear();
     notifyControlEvents();
   });
 }
