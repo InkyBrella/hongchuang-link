@@ -167,6 +167,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
                         () => deviceStore?.GetDevices().Select(d => d.DeviceId).ToArray() ?? []);
                     control.StateChanged += RaiseDevicesStateChanged;
                     deviceStore.StateChanged += RaiseDevicesStateChanged;
+                    discovery.DiscoveredChanged += RaiseDevicesStateChanged;
                     discovery.Start();
                     app = newApp;
                 }
@@ -524,6 +525,11 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         if (deviceStore is not null)
         {
             deviceStore.StateChanged -= RaiseDevicesStateChanged;
+        }
+
+        if (discovery is not null)
+        {
+            discovery.DiscoveredChanged -= RaiseDevicesStateChanged;
         }
 
         discovery?.Dispose();

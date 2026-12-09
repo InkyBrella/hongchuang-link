@@ -35,6 +35,8 @@ public sealed class LanDiscoveryService : IDisposable
     private UdpClient? _listener;
     private UdpClient? _broadcaster;
 
+    public event Action? DiscoveredChanged;
+
     public LanDiscoveryService(string instanceId, string deviceName, int httpsPort, Func<bool> autoScanEnabled,
         Func<IReadOnlyList<string>> knownIpAddresses, Func<IReadOnlyList<string>> pairedDeviceIds,
         TimeProvider? clock = null, ILogger? logger = null)
@@ -269,6 +271,25 @@ public sealed class LanDiscoveryService : IDisposable
         if (string.Equals(frame.Type, "hcl_probe", StringComparison.Ordinal))
         {
             _ = ReplyBeaconAsync(result.RemoteEndPoint, cancellationToken);
+
+            // A probe that also carries the sender's identity describes a HarmonyOS phone client with no
+            // HTTPS server of its own, so record it for the UI without requiring a reachable port.
+            if (!string.IsNullOrWhiteSpace(frame.DeviceName))
+            {
+                _received[frame.InstanceId!] = new BeaconEntry
+                {
+                    InstanceId = frame.InstanceId!,
+                    DeviceName = CleanName(frame.DeviceName),
+                    Platform = string.Equals(frame.Platform, "windows", StringComparison.OrdinalIgnoreCase)
+                        ? "windows"
+                        : "harmonyos",
+                    IpAddress = result.RemoteEndPoint.Address.ToString(),
+                    HttpsPort = frame.HttpsPort is >= 1 and <= 65535 ? frame.HttpsPort : 0,
+                    LastSeenUtc = _clock.GetUtcNow()
+                };
+                NotifyDiscoveredChanged();
+            }
+
             return;
         }
 
@@ -277,21 +298,33 @@ public sealed class LanDiscoveryService : IDisposable
             return;
         }
 
-        if (frame.HttpsPort is < 1 or > 65535)
+        var isWindows = string.Equals(frame.Platform, "windows", StringComparison.OrdinalIgnoreCase);
+        if (isWindows ? frame.HttpsPort is < 1 or > 65535 : frame.HttpsPort is < 0 or > 65535)
         {
             return;
         }
 
-        var ip = result.RemoteEndPoint.Address.ToString();
-        _received[frame.InstanceId] = new BeaconEntry
+        _received[frame.InstanceId!] = new BeaconEntry
         {
             InstanceId = frame.InstanceId!,
             DeviceName = CleanName(frame.DeviceName),
-            Platform = string.Equals(frame.Platform, "windows", StringComparison.OrdinalIgnoreCase) ? "windows" : "harmonyos",
-            IpAddress = ip,
+            Platform = isWindows ? "windows" : "harmonyos",
+            IpAddress = result.RemoteEndPoint.Address.ToString(),
             HttpsPort = frame.HttpsPort,
             LastSeenUtc = _clock.GetUtcNow()
         };
+        NotifyDiscoveredChanged();
+    }
+
+    private void NotifyDiscoveredChanged()
+    {
+        try
+        {
+            DiscoveredChanged?.Invoke();
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private async Task ReplyBeaconAsync(IPEndPoint remote, CancellationToken cancellationToken)
