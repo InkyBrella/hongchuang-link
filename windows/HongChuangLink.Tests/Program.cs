@@ -792,6 +792,49 @@ static async Task RunPersistentTestsAsync(CancellationToken token)
             Require(Field(complete.Body, "state") == "completed", "persisted device upload completes");
             Require(File.ReadAllBytes(Path.Combine(root, "inbox", "persistent.txt")).AsSpan().SequenceEqual(uploadBytes),
                 "persisted upload content matches");
+
+            var dedupReq1 = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+                new Uri(restartedOrigin, "/v1/pair/requests"))
+            {
+                Content = JsonBody(new
+                {
+                    clientName = "nova 14 Ultra #A8F2", platform = "harmonyos",
+                    clientInstanceId = "hm-dedup-instance-0001"
+                })
+            }, token);
+            var dedupId1 = Field(dedupReq1.Body, "requestId")!;
+            Require(restartedPairs.Approve(dedupId1), "first dedup pair request approved");
+            var dedupPoll1 = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+                new Uri(restartedOrigin, $"/v1/pair/requests/{dedupId1}")), token);
+            var dedupCred1 = Field(dedupPoll1.Body, "credential")!;
+            Require(restartedDevices.GetDevices().Count == 2, "distinct clientInstanceId adds second device");
+            Require(restartedDevices.GetPairedIdentifiers().Contains("hm-dedup-instance-0001"),
+                "paired identifiers include clientInstanceId");
+
+            var dedupReq2 = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Post,
+                new Uri(restartedOrigin, "/v1/pair/requests"))
+            {
+                Content = JsonBody(new
+                {
+                    clientName = "nova 14 Ultra #A8F2", platform = "harmonyos",
+                    clientInstanceId = "hm-dedup-instance-0001"
+                })
+            }, token);
+            var dedupId2 = Field(dedupReq2.Body, "requestId")!;
+            Require(restartedPairs.Approve(dedupId2), "second dedup pair request approved");
+            var dedupPoll2 = await SendAsync(authClient, new HttpRequestMessage(HttpMethod.Get,
+                new Uri(restartedOrigin, $"/v1/pair/requests/{dedupId2}")), token);
+            var dedupCred2 = Field(dedupPoll2.Body, "credential")!;
+            Require(restartedDevices.GetDevices().Count == 2,
+                "re-pairing same clientInstanceId replaces previous record in place");
+            var staleSelf = await SendAsync(authClient, Authorized(HttpMethod.Get,
+                new Uri(restartedOrigin, "/v1/devices/self"), dedupCred1), token);
+            Require(staleSelf.Status == HttpStatusCode.Unauthorized,
+                "replaced device credential immediately invalidated");
+            var freshSelf = await SendAsync(authClient, Authorized(HttpMethod.Get,
+                new Uri(restartedOrigin, "/v1/devices/self"), dedupCred2), token);
+            Require(freshSelf.Status == HttpStatusCode.OK, "new credential for same clientInstanceId succeeds");
+
             await restartedApp.StopAsync(token);
         }
 

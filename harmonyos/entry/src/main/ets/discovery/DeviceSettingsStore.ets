@@ -29,6 +29,8 @@ const autoScanKey = 'auto-scan-enabled-v1';
 const autoConnectKey = 'auto-connect-mode-v1';
 const pairedComputersKey = 'paired-computers-json-v1';
 const maxRecordsJsonLength = 60000;
+const clientInstanceIdKey = 'local-client-instance-id-v1';
+let cachedClientInstanceId: string = '';
 
 function normalizeMode(mode: string): AutoConnectMode {
   return mode === 'never' || mode === 'allPaired' ? mode : 'defaultOnly';
@@ -103,6 +105,39 @@ export async function saveAutoConnectMode(context: common.Context, mode: AutoCon
   const store = await openStore(context);
   await store.put(autoConnectKey, normalizeMode(mode));
   await store.flush();
+}
+
+function randomHex32(): string {
+  const value = Math.floor(Math.random() * 0x100000000) >>> 0;
+  return ('00000000' + value.toString(16)).slice(-8);
+}
+
+export async function loadOrCreateClientInstanceId(context: common.Context): Promise<string> {
+  if (cachedClientInstanceId.length >= 12) {
+    return cachedClientInstanceId;
+  }
+  const store = await openStore(context);
+  const stored = await store.get(clientInstanceIdKey, '');
+  if (typeof stored === 'string' && stored.length >= 12) {
+    cachedClientInstanceId = stored;
+    return cachedClientInstanceId;
+  }
+  const generated = 'hm-' + randomHex32() + randomHex32() + randomHex32();
+  cachedClientInstanceId = generated;
+  await store.put(clientInstanceIdKey, generated);
+  await store.flush();
+  return generated;
+}
+
+export function peekClientInstanceId(): string {
+  return cachedClientInstanceId;
+}
+
+export function shortInstanceSuffix(instanceId: string): string {
+  if (instanceId.length < 4) {
+    return instanceId.toUpperCase();
+  }
+  return '#' + instanceId.slice(-4).toUpperCase();
 }
 
 export async function loadPairedComputerRecords(context: common.Context): Promise<PairedComputerRecord[]> {

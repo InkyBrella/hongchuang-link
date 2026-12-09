@@ -6,6 +6,7 @@ import { pairedTransferRequest } from '../pairing/PairingConnection';
 import {
   AutoConnectMode,
   loadAutoConnectMode,
+  loadOrCreateClientInstanceId,
   loadPairedComputerRecords,
   PairedComputerRecord,
   removePairedComputerRecord,
@@ -30,6 +31,7 @@ interface ControlPingFrame {
 interface ControlHelloFrame {
   type: string;
   deviceName: string;
+  clientInstanceId: string;
 }
 
 interface DeviceSelfPayload {
@@ -157,6 +159,7 @@ export class ControlChannelManager {
       if (pairing === undefined) {
         return 'unreachable';
       }
+      const clientInstanceId = await loadOrCreateClientInstanceId(context);
       let selfResponseCode = 0;
       let resolvedName = '';
       let resolvedServerId = '';
@@ -197,7 +200,7 @@ export class ControlChannelManager {
       const connection = new ControlConnection(deviceId, ws);
       connection.deviceName = resolvedName.length > 0 ? resolvedName : 'Windows 电脑';
       this.connections.set(deviceId, connection);
-      const displayName = localPhoneDisplayName();
+      const displayName = localPhoneDisplayName(clientInstanceId);
       const opened = new Promise<boolean>((resolve: (value: boolean) => void) => {
         let settled = false;
         const settle = (value: boolean): void => {
@@ -221,7 +224,11 @@ export class ControlChannelManager {
               this.sendPing(connection);
             }, pingIntervalMs);
           }
-          const hello: ControlHelloFrame = { type: 'hello', deviceName: displayName };
+          const hello: ControlHelloFrame = {
+            type: 'hello',
+            deviceName: displayName,
+            clientInstanceId: clientInstanceId
+          };
           ws.send(JSON.stringify(hello)).catch(() => {
           });
           this.notifyOnlineTransition(deviceId, connection.deviceName, true, isAuto);

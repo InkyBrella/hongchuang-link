@@ -4,7 +4,12 @@ import { util } from '@kit.ArkTS';
 import { rcp } from '@kit.RemoteCommunicationKit';
 import { savePairingForDevice } from '../pairing/PairingAsset';
 import { PairingCredential, PairingPreview } from '../pairing/PairingCode';
-import { PairedComputerRecord, upsertPairedComputerRecord } from './DeviceSettingsStore';
+import {
+  PairedComputerRecord,
+  peekClientInstanceId,
+  shortInstanceSuffix,
+  upsertPairedComputerRecord
+} from './DeviceSettingsStore';
 
 export interface DiscoverHostInfo {
   address: string;
@@ -56,6 +61,7 @@ interface DiscoverPayload {
 interface PairRequestBody {
   clientName: string;
   platform: string;
+  clientInstanceId: string;
 }
 
 interface PairRequestTicketPayload {
@@ -149,9 +155,13 @@ async function performRequest(url: string, method: rcp.HttpMethod, headers: rcp.
   }
 }
 
-export function localPhoneDisplayName(): string {
-  const candidate = (deviceInfo.marketName || deviceInfo.productModel || '').trim();
-  return candidate.length > 0 ? candidate : 'HarmonyOS 手机';
+export function localPhoneDisplayName(clientInstanceId?: string): string {
+  const base = (deviceInfo.marketName || deviceInfo.productModel || '').trim() || 'HarmonyOS 手机';
+  const id = (clientInstanceId !== undefined && clientInstanceId.length > 0) ? clientInstanceId : peekClientInstanceId();
+  if (id.length >= 4) {
+    return base + ' · ' + shortInstanceSuffix(id);
+  }
+  return base;
 }
 
 export async function fetchDiscoverInfo(address: string, port: number): Promise<DiscoverHostInfo> {
@@ -180,12 +190,18 @@ export async function fetchDiscoverInfo(address: string, port: number): Promise<
   return hostInfo;
 }
 
-export async function submitPairRequest(info: DiscoverHostInfo, clientName: string): Promise<PairRequestTicket> {
+export async function submitPairRequest(info: DiscoverHostInfo, clientName: string,
+  clientInstanceId: string = ''): Promise<PairRequestTicket> {
   const caPem = derToPem(info.caDer);
   const url = 'https://' + info.address + ':' + String(info.httpsPort) + '/v1/pair/requests';
   const headers: rcp.RequestHeaders = { 'Content-Type': 'application/json' };
-  const resolvedName = clientName.length === 0 || clientName === 'HarmonyOS 手机' ? localPhoneDisplayName() : clientName;
-  const body: PairRequestBody = { clientName: resolvedName, platform: 'harmonyos' };
+  const id = clientInstanceId.length > 0 ? clientInstanceId : peekClientInstanceId();
+  let resolvedName = clientName.length === 0 || clientName === 'HarmonyOS 手机' ?
+    localPhoneDisplayName(id) : clientName;
+  if (resolvedName !== localPhoneDisplayName(id) && id.length >= 4) {
+    resolvedName = resolvedName + ' · ' + shortInstanceSuffix(id);
+  }
+  const body: PairRequestBody = { clientName: resolvedName, platform: 'harmonyos', clientInstanceId: id };
   const response = await performRequest(url, 'POST', headers, JSON.stringify(body), caPem, info.spkiSha256, true);
   if (response.statusCode !== 201) {
     throw new Error('电脑拒绝了配对请求。');

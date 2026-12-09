@@ -7,6 +7,8 @@ import { StoredPairing } from './PairingAsset';
 
 interface PairingRequest {
   token: string;
+  clientName?: string;
+  clientInstanceId?: string;
 }
 
 export interface PairedResponse {
@@ -52,8 +54,15 @@ export function applyHttpsTrust(options: http.HttpRequestOptions, ca: string, pi
   options.certificatePinning = { publicKeyHash: pin, hashAlgorithm: 'SHA-256' };
 }
 
-export async function redeemPairing(invitation: PairingInvitation): Promise<PairedResponse> {
+export async function redeemPairing(invitation: PairingInvitation, clientInstanceId?: string,
+  clientName?: string): Promise<PairedResponse> {
   const body: PairingRequest = { token: invitation.token };
+  if (clientInstanceId !== undefined && clientInstanceId.length > 0) {
+    body.clientInstanceId = clientInstanceId;
+  }
+  if (clientName !== undefined && clientName.length > 0) {
+    body.clientName = clientName;
+  }
   return await secureRequest(invitation, 'POST', '/v1/pair', { 'Content-Type': 'application/json' },
     JSON.stringify(body), 4000, 0);
 }

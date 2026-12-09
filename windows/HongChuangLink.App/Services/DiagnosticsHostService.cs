@@ -164,7 +164,7 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
                         () => deviceStore?.AutoScanEnabled ?? false,
                         () => deviceStore?.GetDevices().Where(d => !string.IsNullOrEmpty(d.LastKnownIp))
                             .Select(d => d.LastKnownIp!).Distinct().ToArray() ?? [],
-                        () => deviceStore?.GetDevices().Select(d => d.DeviceId).ToArray() ?? []);
+                        () => deviceStore?.GetPairedIdentifiers() ?? []);
                     control.StateChanged += RaiseDevicesStateChanged;
                     deviceStore.StateChanged += RaiseDevicesStateChanged;
                     discovery.DiscoveredChanged += RaiseDevicesStateChanged;

@@ -111,6 +111,8 @@ public static class ProbeHost
         var control = context.Control;
         var shares = context.Shares;
 
+        devices.DeviceReplaced += replacedId => { _ = control.RevokeAsync(replacedId); };
+
         bool Authorize(string credential)
         {
             var deviceId = devices.FindDeviceIdByCredential(credential);
@@ -159,7 +161,7 @@ public static class ProbeHost
             }
 
             devices.RecordDevice(paired.DeviceId, paired.Credential, request?.ClientName, "harmonyos",
-                http.Connection.RemoteIpAddress?.ToString());
+                http.Connection.RemoteIpAddress?.ToString(), request?.ClientInstanceId);
             context.Pairing?.ResetPairedForMultiDevice();
             control.NotifyDevicesChanged();
             return Results.Json(new { paired.DeviceId, paired.Credential }, UploadJson, statusCode: 201);
@@ -227,7 +229,7 @@ public static class ProbeHost
             }
 
             var remoteIp = http.Connection.RemoteIpAddress?.ToString() ?? "unknown";
-            var created = pairs.Create(body?.ClientName, body?.Platform, remoteIp);
+            var created = pairs.Create(body?.ClientName, body?.Platform, remoteIp, body?.ClientInstanceId);
             if (created is not { } request)
             {
                 return Results.Json(new { code = "too_many_requests" }, statusCode: 429);
@@ -248,10 +250,11 @@ public static class ProbeHost
             http.Response.Headers.CacheControl = "no-store";
             var requestId = http.Request.RouteValues["requestId"] as string;
             var name = pairs.GetDeviceName(requestId);
+            var clientInstanceId = pairs.GetClientInstanceId(requestId);
             var response = pairs.Poll(requestId, () =>
             {
                 var added = devices.AddDevice(name ?? "HarmonyOS 手机", "harmonyos",
-                    http.Connection.RemoteIpAddress?.ToString())
+                    http.Connection.RemoteIpAddress?.ToString(), clientInstanceId)
                     ?? throw new InvalidOperationException("Device store is unavailable.");
                 return added;
             }, context.Identity.ServerId, context.DeviceName);
@@ -468,7 +471,12 @@ public static class ProbeHost
                 await context.Control.SendToAsync(deviceId, new { type = "pong", ts = frame.Ts }, cancellationToken);
                 break;
             case "hello":
-                if (!string.IsNullOrWhiteSpace(frame.DeviceName))
+                if (!string.IsNullOrWhiteSpace(frame.ClientInstanceId))
+                {
+                    context.Devices.BindClientInstance(deviceId, frame.ClientInstanceId, frame.DeviceName);
+                    context.Control.NotifyDevicesChanged();
+                }
+                else if (!string.IsNullOrWhiteSpace(frame.DeviceName))
                 {
                     context.Devices.RenameDevice(deviceId, frame.DeviceName);
                     context.Control.NotifyDevicesChanged();
@@ -685,9 +693,9 @@ public static class ProbeHost
     private sealed record UploadCreateRequest(string? RequestId, string? FileName, long? Size, string? Sha256);
 
     private sealed record UploadError(string Code);
-    private sealed record PairRequest(string? Token, string? ClientName);
+    private sealed record PairRequest(string? Token, string? ClientName, string? ClientInstanceId);
     private sealed record PairRequestBody(string? ClientName, string? Platform, string? ClientInstanceId);
-    private sealed record ControlFrame(string? Type, long Ts, string? DeviceName);
+    private sealed record ControlFrame(string? Type, long Ts, string? DeviceName, string? ClientInstanceId);
 
     private static async Task EchoAsync(HttpContext context, CancellationToken stoppingToken,
         Action? onControlProbeReceived, ILogger logger)
