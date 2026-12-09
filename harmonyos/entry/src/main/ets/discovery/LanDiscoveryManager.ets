@@ -4,6 +4,14 @@ import { fetchDiscoverInfo, localPhoneDisplayName } from './PairRequestClient';
 
 export const discoveryPort = 45876;
 
+export type ConnectWakeHandler = (serverId: string, address: string, httpsPort: number) => void;
+
+let connectWakeHandler: ConnectWakeHandler | undefined = undefined;
+
+export function setConnectWakeHandler(handler: ConnectWakeHandler | undefined): void {
+  connectWakeHandler = handler;
+}
+
 export interface DiscoveredComputerInfo {
   address: string;
   deviceName: string;
@@ -24,6 +32,7 @@ interface DiscoveryFrame {
   deviceName: string;
   platform: string;
   httpsPort: number;
+  serverId?: string;
 }
 
 interface CachedBeaconEntry {
@@ -85,6 +94,18 @@ function parseFrame(text: string): DiscoveryFrame | undefined {
       httpsPort: typeof raw.httpsPort === 'number' ? raw.httpsPort : 0
     };
     return probeFrame;
+  }
+  if (raw.type === 'hcl_connect') {
+    const connectFrame: DiscoveryFrame = {
+      type: 'hcl_connect',
+      version: 1,
+      instanceId: typeof raw.instanceId === 'string' ? raw.instanceId : '',
+      deviceName: typeof raw.deviceName === 'string' ? raw.deviceName : '',
+      platform: typeof raw.platform === 'string' ? raw.platform : '',
+      httpsPort: typeof raw.httpsPort === 'number' ? raw.httpsPort : 0,
+      serverId: typeof raw.serverId === 'string' ? raw.serverId : ''
+    };
+    return connectFrame;
   }
   if (typeof raw.instanceId !== 'string' || raw.instanceId.length === 0 ||
     typeof raw.deviceName !== 'string' || typeof raw.platform !== 'string' ||
@@ -234,6 +255,13 @@ function handleMessage(info: socket.SocketMessageInfo): void {
         address: info.remoteInfo.address,
         seenMs: Date.now()
       });
+    }
+    return;
+  }
+  if (frame.type === 'hcl_connect') {
+    if (frame.httpsPort >= 1 && frame.httpsPort <= 65535 && connectWakeHandler !== undefined) {
+      connectWakeHandler(frame.serverId !== undefined ? frame.serverId : '',
+        info.remoteInfo.address, frame.httpsPort);
     }
     return;
   }

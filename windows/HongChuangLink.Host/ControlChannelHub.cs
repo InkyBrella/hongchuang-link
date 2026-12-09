@@ -122,6 +122,52 @@ public sealed class ControlChannelHub
         NotifyStateChanged();
     }
 
+    /// <summary>
+    /// Sends a manual-disconnect frame and closes the device's live socket without revoking its stored credentials.
+    /// </summary>
+    public async Task<bool> DisconnectAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        if (!_sessions.TryRemove(deviceId, out var session))
+        {
+            return false;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { type = "disconnect", deviceId }, JsonOptions);
+        await SendBytesAsync(session, bytes, CancellationToken.None);
+
+        var lockTaken = false;
+        try
+        {
+            await session.SendLock.WaitAsync(CancellationToken.None);
+            lockTaken = true;
+            if (session.Socket.State == WebSocketState.Open)
+            {
+                await session.Socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "manual disconnect",
+                    CancellationToken.None);
+            }
+        }
+        catch (Exception error) when (error is WebSocketException or OperationCanceledException or
+            ObjectDisposedException or InvalidOperationException)
+        {
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                session.SendLock.Release();
+            }
+        }
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(1500)).ConfigureAwait(false);
+            session.SignalClose();
+            session.Dispose();
+        });
+        NotifyStateChanged();
+        return true;
+    }
+
     public void CloseAll()
     {
         foreach (var pair in _sessions)

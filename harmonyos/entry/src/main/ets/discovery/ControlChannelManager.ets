@@ -67,6 +67,7 @@ export class ControlChannelManager {
   private static instance: ControlChannelManager | undefined = undefined;
   private readonly connections: Map<string, ControlConnection> = new Map<string, ControlConnection>();
   private readonly connecting: Set<string> = new Set<string>();
+  private readonly manuallyDisconnected: Set<string> = new Set<string>();
   private readonly online: Map<string, boolean> = new Map<string, boolean>();
   private readonly onlineListeners: OnlineListener[] = [];
   private readonly revokedListeners: RevokedListener[] = [];
@@ -147,6 +148,11 @@ export class ControlChannelManager {
   async connectComputerDetailed(context: common.Context, deviceId: string,
     isAuto: boolean = false): Promise<ConnectOutcome> {
     this.context = context;
+    if (!isAuto) {
+      this.manuallyDisconnected.delete(deviceId);
+    } else if (this.manuallyDisconnected.has(deviceId)) {
+      return 'unreachable';
+    }
     if (this.isComputerOnline(deviceId)) {
       return 'connected';
     }
@@ -178,7 +184,8 @@ export class ControlChannelManager {
         return 'unreachable';
       }
       if (selfResponseCode === 401) {
-        this.disconnectComputer(deviceId);
+        this.manuallyDisconnected.delete(deviceId);
+        this.disconnectComputer(deviceId, false);
         await removePairedComputerRecord(context, deviceId);
         this.notifyRevoked(deviceId);
         return 'revoked';
@@ -302,6 +309,7 @@ export class ControlChannelManager {
     }
     if (frame.type === 'revoked') {
       const revokedId = typeof frame.deviceId === 'string' ? frame.deviceId : deviceId;
+      this.manuallyDisconnected.delete(revokedId);
       const targetConn = this.connections.get(revokedId);
       if (targetConn !== undefined) {
         this.teardown(targetConn, true);
@@ -315,6 +323,17 @@ export class ControlChannelManager {
         });
       }
       this.notifyRevoked(revokedId);
+    } else if (frame.type === 'disconnect') {
+      const targetId = typeof frame.deviceId === 'string' && frame.deviceId.length > 0 ? frame.deviceId : deviceId;
+      this.manuallyDisconnected.add(targetId);
+      const targetConn = this.connections.get(targetId);
+      if (targetConn !== undefined) {
+        this.teardown(targetConn);
+        targetConn.socket.close({ code: 1000, reason: 'peer disconnect' }).catch(() => {
+        });
+      } else {
+        this.notifyOnline(targetId, false);
+      }
     }
   }
 
@@ -338,7 +357,10 @@ export class ControlChannelManager {
     }
   }
 
-  disconnectComputer(deviceId: string): void {
+  disconnectComputer(deviceId: string, markManual: boolean = true): void {
+    if (markManual && deviceId.length > 0) {
+      this.manuallyDisconnected.add(deviceId);
+    }
     const connection = this.connections.get(deviceId);
     if (connection === undefined) {
       this.notifyOnline(deviceId, false);
@@ -355,7 +377,7 @@ export class ControlChannelManager {
       ids.push(deviceId);
     });
     for (let index = 0; index < ids.length; index++) {
-      this.disconnectComputer(ids[index]);
+      this.disconnectComputer(ids[index], false);
     }
   }
 
@@ -401,7 +423,7 @@ export class ControlChannelManager {
     });
     for (let index = 0; index < active.length; index++) {
       if (!wanted.has(active[index])) {
-        this.disconnectComputer(active[index]);
+        this.disconnectComputer(active[index], false);
       }
     }
     const targets: string[] = [];
@@ -415,6 +437,29 @@ export class ControlChannelManager {
         } catch (_) {
         }
       }
+    }
+  }
+
+  async connectByServerWake(serverId: string, remoteAddress: string, httpsPort: number): Promise<void> {
+    if (this.context === undefined) {
+      return;
+    }
+    const records: PairedComputerRecord[] = await loadPairedComputerRecords(this.context);
+    let matched: PairedComputerRecord | undefined = undefined;
+    for (let index = 0; index < records.length; index++) {
+      const record = records[index];
+      if ((serverId.length > 0 && record.serverId === serverId) ||
+        (record.address === remoteAddress && record.port === String(httpsPort))) {
+        matched = record;
+        break;
+      }
+    }
+    if (matched === undefined) {
+      return;
+    }
+    this.manuallyDisconnected.delete(matched.deviceId);
+    if (!this.isComputerOnline(matched.deviceId) && !this.connecting.has(matched.deviceId)) {
+      await this.connectComputerDetailed(this.context, matched.deviceId, false);
     }
   }
 
