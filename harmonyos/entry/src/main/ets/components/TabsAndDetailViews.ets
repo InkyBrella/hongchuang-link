@@ -122,6 +122,7 @@ export struct DevicesTabView {
   @State private autoScanEnabled: boolean = true;
   @State private connectingDeviceId: string = '';
   private pollTimer: number = -1;
+  private actionStatusTimer: number = -1;
   private controlHandler: () => void = () => {};
 
   aboutToAppear(): void {
@@ -134,6 +135,7 @@ export struct DevicesTabView {
 
   aboutToDisappear(): void {
     this.stopPolling();
+    this.clearActionStatusTimer();
     unsubscribeControlEvents(this.controlHandler);
   }
 
@@ -186,6 +188,26 @@ export struct DevicesTabView {
     }
   }
 
+  private clearActionStatusTimer(): void {
+    if (this.actionStatusTimer >= 0) {
+      clearTimeout(this.actionStatusTimer);
+      this.actionStatusTimer = -1;
+    }
+  }
+
+  private showActionStatus(text: string, failed: boolean, autoDismiss: boolean = true): void {
+    this.clearActionStatusTimer();
+    this.actionStatus = text;
+    this.actionFailed = failed;
+    if (autoDismiss && text.length > 0) {
+      this.actionStatusTimer = setTimeout(() => {
+        this.actionStatus = '';
+        this.actionFailed = false;
+        this.actionStatusTimer = -1;
+      }, 3500);
+    }
+  }
+
   private startPolling(): void {
     this.stopPolling();
     this.pollTimer = setInterval(() => {
@@ -219,8 +241,7 @@ export struct DevicesTabView {
     if (this.outgoing.active) {
       return;
     }
-    this.actionFailed = false;
-    this.actionStatus = '';
+    this.showActionStatus('', false, false);
     this.outgoing = {
       active: true,
       targetName: target.deviceName,
@@ -241,8 +262,8 @@ export struct DevicesTabView {
       return;
     }
     this.outgoing = emptyOutgoingState();
-    this.actionStatus = next.statusText.length > 0 ? next.statusText : '未能发起连接请求，请稍后重试。';
-    this.actionFailed = next.isError;
+    this.showActionStatus(next.statusText.length > 0 ? next.statusText : '未能发起连接请求，请稍后重试。',
+      next.isError, true);
   }
 
   private cancelWaiting(): void {
@@ -256,8 +277,7 @@ export struct DevicesTabView {
       return;
     }
     const result = await setDefaultComputer(context, deviceId);
-    this.actionStatus = result.statusText;
-    this.actionFailed = result.isError;
+    this.showActionStatus(result.statusText, result.isError, true);
     await this.reloadPaired();
     this.onRefreshPairing();
   }
@@ -268,8 +288,7 @@ export struct DevicesTabView {
       return;
     }
     const result = await removePairedComputer(context, deviceId);
-    this.actionStatus = result.statusText;
-    this.actionFailed = result.isError;
+    this.showActionStatus(result.statusText, result.isError, true);
     await this.reloadPaired();
     this.onRefreshPairing();
   }
@@ -283,12 +302,10 @@ export struct DevicesTabView {
       return;
     }
     this.connectingDeviceId = deviceId;
-    this.actionFailed = false;
-    this.actionStatus = '正在连接该电脑…';
+    this.showActionStatus('正在连接该电脑…', false, false);
     try {
       const result = await connectComputer(context, deviceId);
-      this.actionStatus = result.statusText;
-      this.actionFailed = result.isError;
+      this.showActionStatus(result.statusText, result.isError, true);
       if (result.isError) {
         this.getUIContext().getPromptAction().showToast({ message: result.statusText, duration: 2800 });
       }
@@ -301,8 +318,7 @@ export struct DevicesTabView {
 
   private async disconnectPaired(deviceId: string): Promise<void> {
     const result = disconnectComputer(deviceId);
-    this.actionStatus = result.statusText;
-    this.actionFailed = result.isError;
+    this.showActionStatus(result.statusText, result.isError, true);
     await this.reloadPaired();
     this.onRefreshPairing();
   }
@@ -380,7 +396,7 @@ export struct DevicesTabView {
         .width('100%')
 
       Row({ space: 8 }) {
-        if (!item.isDefault) {
+        if (this.pairedComputers.length > 1 && !item.isDefault) {
           Button('设为默认')
             .id(`paired-default-${item.deviceId}`)
             .fontSize(12)
@@ -389,24 +405,22 @@ export struct DevicesTabView {
             .fontColor('#182431')
             .onClick(() => { this.makeDefault(item.deviceId); })
         }
-        if (item.isOnline) {
-          Button('断开连接')
-            .id(`paired-disconnect-${item.deviceId}`)
-            .fontSize(12)
-            .height(30)
-            .backgroundColor('#FDE8E4')
-            .fontColor('#D93026')
-            .onClick(() => { this.disconnectPaired(item.deviceId); })
-        } else {
-          Button(this.connectingDeviceId === item.deviceId ? '连接中…' : '连接')
-            .id(`paired-connect-${item.deviceId}`)
-            .fontSize(12)
-            .height(30)
-            .enabled(this.connectingDeviceId.length === 0)
-            .onClick(() => { this.connectPaired(item.deviceId); })
-        }
-        Button('删除配对')
-          .id(`paired-delete-${item.deviceId}`)
+        Button(this.connectingDeviceId === item.deviceId ? '连接中…' : '连接')
+          .id('paired-connect-' + item.deviceId)
+          .fontSize(12)
+          .height(30)
+          .enabled(!item.isOnline && this.connectingDeviceId.length === 0)
+          .onClick(() => { this.connectPaired(item.deviceId); })
+        Button('断开连接')
+          .id('paired-disconnect-' + item.deviceId)
+          .fontSize(12)
+          .height(30)
+          .backgroundColor('#E6E8EB')
+          .fontColor('#182431')
+          .enabled(item.isOnline && this.connectingDeviceId.length === 0)
+          .onClick(() => { this.disconnectPaired(item.deviceId); })
+        Button('删除配对并撤销授权')
+          .id('paired-delete-' + item.deviceId)
           .fontSize(12)
           .height(30)
           .backgroundColor('#FDE8E4')

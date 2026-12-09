@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
     private bool _discoveryBusy;
     private bool _suppressDiscoverySettingsEvents;
     private bool _discoveryRefreshQueued;
+    private string? _connectingDeviceId;
     private IReadOnlyList<PendingPairRequestSnapshot> _pendingPairRequests = [];
     private IReadOnlyList<DiscoveredDeviceSnapshot> _discoveredDevices = [];
     private IReadOnlyList<PairedDeviceSnapshot> _pairedDevices = [];
@@ -54,7 +55,7 @@ public sealed partial class MainWindow : Window
         ApplyBrandIcons();
         AppWindow.Resize(new SizeInt32(1160, 820));
 
-        _connectionNoticeTimer.Interval = TimeSpan.FromSeconds(6);
+        _connectionNoticeTimer.Interval = TimeSpan.FromSeconds(4);
         _connectionNoticeTimer.Tick += OnConnectionNoticeTimerTick;
 
         _discoveryPruneTimer.Interval = TimeSpan.FromSeconds(4);
@@ -663,7 +664,7 @@ public sealed partial class MainWindow : Window
         }
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        if (!device.IsDefault)
+        if (_pairedDevices.Count > 1 && !device.IsDefault)
         {
             var setDefaultButton = new Button { Content = "设为默认" };
             var deviceId = device.DeviceId;
@@ -671,14 +672,33 @@ public sealed partial class MainWindow : Window
             actions.Children.Add(setDefaultButton);
         }
 
+        var isConnectingThis = string.Equals(_connectingDeviceId, device.DeviceId, StringComparison.Ordinal);
+        var connectButton = new Button
+        {
+            Content = isConnectingThis ? "连接中…" : "连接",
+            IsEnabled = !device.IsOnline && _connectingDeviceId is null && !_discoveryBusy,
+        };
+        var targetId = device.DeviceId;
+        var targetName = string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName;
+        connectButton.Click += async (_, _) => await ConnectPairedDeviceAsync(targetId, targetName);
+        actions.Children.Add(connectButton);
+
+        var disconnectButton = new Button
+        {
+            Content = "断开连接",
+            IsEnabled = device.IsOnline && _connectingDeviceId is null && !_discoveryBusy,
+        };
+        disconnectButton.Click += async (_, _) => await DisconnectPairedDeviceAsync(targetId, targetName);
+        actions.Children.Add(disconnectButton);
+
         var revokeButton = new Button
         {
-            Content = "删除并撤销授权",
+            Content = "删除配对并撤销授权",
+            IsEnabled = _connectingDeviceId is null && !_discoveryBusy,
             Background = BrushOf(0xC0, 0x28, 0x28),
             Foreground = new SolidColorBrush(Colors.White),
         };
-        var revokeId = device.DeviceId;
-        revokeButton.Click += async (_, _) => await RevokeDeviceAsync(revokeId);
+        revokeButton.Click += async (_, _) => await RevokeDeviceAsync(targetId);
         actions.Children.Add(revokeButton);
 
         grid.Children.Add(info);
@@ -724,6 +744,68 @@ public sealed partial class MainWindow : Window
             _discoveryBusy = false;
             RefreshDiscoveryUi();
             RefreshReverseShareUi();
+        }
+    }
+
+    private async Task ConnectPairedDeviceAsync(string deviceId, string deviceName)
+    {
+        if (_discoveryBusy || _connectingDeviceId is not null || _isClosingCleanedUp || string.IsNullOrWhiteSpace(deviceId))
+        {
+            return;
+        }
+
+        if (!_diagnostics.IsRunning)
+        {
+            await EnsureReceiveHostAsync();
+        }
+
+        _connectingDeviceId = deviceId;
+        RefreshDiscoveryUi();
+        try
+        {
+            var connected = await DiscoveryControlBridge.ConnectPairedDeviceAsync(_diagnostics, deviceId);
+            if (!connected)
+            {
+                ShowConnectionNotice(
+                    "未响应",
+                    BrushOf(0xD9, 0x77, 0x06),
+                    $"未能连接到：{deviceName}",
+                    "请确认手机已打开鸿窗互联并处于同一局域网。");
+            }
+        }
+        finally
+        {
+            _connectingDeviceId = null;
+            RefreshDiscoveryUi();
+        }
+    }
+
+    private async Task DisconnectPairedDeviceAsync(string deviceId, string deviceName)
+    {
+        if (_discoveryBusy || _connectingDeviceId is not null || _isClosingCleanedUp || string.IsNullOrWhiteSpace(deviceId))
+        {
+            return;
+        }
+
+        _discoveryBusy = true;
+        var disconnected = false;
+        try
+        {
+            disconnected = await DiscoveryControlBridge.DisconnectPairedDeviceAsync(_diagnostics, deviceId);
+            if (disconnected)
+            {
+                _previousDeviceStates[deviceId] = (deviceName, false);
+                ShowConnectionNotice(
+                    "已断开",
+                    BrushOf(0x6B, 0x72, 0x80),
+                    $"已断开连接：{deviceName}",
+                    "手动断开后不会自动重连，点击「连接」可随时恢复。");
+            }
+        }
+        finally
+        {
+            _discoveryBusy = false;
+            RefreshDiscoveryUi();
         }
     }
 
