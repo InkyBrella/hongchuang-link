@@ -191,10 +191,10 @@ export async function updatePairedComputerMeta(context: common.Context, deviceId
     if (record.deviceId === deviceId) {
       const updated: PairedComputerRecord = {
         deviceId: record.deviceId,
-        deviceName,
+        deviceName: deviceName.length > 0 ? deviceName : record.deviceName,
         address: record.address,
         port: record.port,
-        serverId,
+        serverId: serverId.length > 0 ? serverId : record.serverId,
         caDer: record.caDer,
         pin: record.pin,
         isDefault: record.isDefault,
@@ -218,9 +218,17 @@ export async function upsertPairedComputerRecord(context: common.Context,
   let replaced = false;
   for (let index = 0; index < records.length; index++) {
     const existing = records[index];
-    if (existing.deviceId === record.deviceId) {
-      next.push(record);
-      replaced = true;
+    const sameDevice = existing.deviceId === record.deviceId;
+    const sameServer = record.serverId.length > 0 && existing.serverId === record.serverId;
+    const sameEndpoint = existing.address === record.address && existing.port === record.port;
+    if (sameDevice || sameServer || sameEndpoint) {
+      if (!replaced) {
+        next.push(record);
+        replaced = true;
+      }
+      if (existing.deviceId !== record.deviceId) {
+        await removeStoredPairingByDevice(existing.deviceId).catch(() => {});
+      }
     } else {
       next.push(record.isDefault ? withDefault(existing, false) : existing);
     }
