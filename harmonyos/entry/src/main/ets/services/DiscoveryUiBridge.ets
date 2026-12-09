@@ -19,7 +19,7 @@ import {
   pollPairRequestOnce,
   submitPairRequest
 } from '../discovery/PairRequestClient';
-import { controlChannelManager } from '../discovery/ControlChannelManager';
+import { ConnectOutcome, controlChannelManager } from '../discovery/ControlChannelManager';
 
 export type AutoConnectMode = 'never' | 'defaultOnly' | 'allPaired';
 
@@ -66,13 +66,44 @@ export interface DiscoveryActionResult {
   success: boolean;
   statusText: string;
   isError: boolean;
+  wasRevoked?: boolean;
 }
+
+export type ConnectionNoticeKind = 'online_auto' | 'online_manual' | 'offline' | 'revoked';
+
+export type ConnectionNoticeCallback = (kind: ConnectionNoticeKind, message: string) => void;
 
 type ControlEventCallback = () => void;
 
 const discoveredHosts: Map<string, DiscoverHostInfo> = new Map<string, DiscoverHostInfo>();
 const controlEventListeners: ControlEventCallback[] = [];
 let controlEventsBound: boolean = false;
+
+const connectionNoticeListeners: ConnectionNoticeCallback[] = [];
+let connectionTransitionsBound: boolean = false;
+let connectionRevokedBound: boolean = false;
+
+const onlineTransitionListener = (deviceId: string, deviceName: string, online: boolean, isAuto: boolean): void => {
+  if (online) {
+    if (isAuto) {
+      dispatchConnectionNotice('online_auto', '已自动连接电脑：' + deviceName);
+    } else {
+      dispatchConnectionNotice('online_manual', '已连接电脑：' + deviceName);
+    }
+    return;
+  }
+  dispatchConnectionNotice('offline', '与电脑的控制连接已断开：' + deviceName);
+};
+
+const revokedNoticeListener = (deviceId: string): void => {
+  dispatchConnectionNotice('revoked', '电脑端已撤销本机授权，失效配对已移除。');
+};
+
+function dispatchConnectionNotice(kind: ConnectionNoticeKind, message: string): void {
+  for (let index = 0; index < connectionNoticeListeners.length; index++) {
+    connectionNoticeListeners[index](kind, message);
+  }
+}
 
 function normalizeAutoConnectMode(value: string): AutoConnectMode {
   if (value === 'never' || value === 'allPaired' || value === 'defaultOnly') {
@@ -395,13 +426,27 @@ export async function removePairedComputer(context: common.Context,
 
 export async function connectComputer(context: common.Context, deviceId: string): Promise<DiscoveryActionResult> {
   if (deviceId.length === 0) {
-    return { success: false, statusText: '未找到要连接的电脑。', isError: true };
+    return { success: false, statusText: '未找到要连接的电脑。', isError: true, wasRevoked: false };
   }
-  const connected = await controlChannelManager().connectComputer(context, deviceId).catch(() => false);
-  if (!connected) {
-    return { success: false, statusText: '无法连接该电脑，请确认电脑端在线后重试。', isError: true };
+  const outcome = await controlChannelManager().connectComputerDetailed(context, deviceId, false)
+    .catch((): ConnectOutcome => 'unreachable');
+  if (outcome === 'revoked') {
+    return {
+      success: false,
+      statusText: '该电脑已撤销本机授权，已自动移除失效配对记录，请重新发起连接请求。',
+      isError: true,
+      wasRevoked: true
+    };
   }
-  return { success: true, statusText: '已手动建立与该电脑的控制连接。', isError: false };
+  if (outcome === 'unreachable') {
+    return {
+      success: false,
+      statusText: '无法连接该电脑，请确认电脑端已启动鸿窗互联并处于同一局域网。',
+      isError: true,
+      wasRevoked: false
+    };
+  }
+  return { success: true, statusText: '已建立与该电脑的安全控制连接。', isError: false, wasRevoked: false };
 }
 
 export function disconnectComputer(deviceId: string): DiscoveryActionResult {
@@ -443,5 +488,34 @@ export function unsubscribeControlEvents(onStateChanged: () => void): void {
 function notifyControlEvents(): void {
   for (let index = 0; index < controlEventListeners.length; index++) {
     controlEventListeners[index]();
+  }
+}
+
+export function subscribeConnectionNotices(cb: ConnectionNoticeCallback): void {
+  if (connectionNoticeListeners.indexOf(cb) < 0) {
+    connectionNoticeListeners.push(cb);
+  }
+  const manager = controlChannelManager();
+  if (!connectionTransitionsBound) {
+    connectionTransitionsBound = true;
+    manager.onOnlineTransition(onlineTransitionListener);
+  }
+  if (!connectionRevokedBound) {
+    connectionRevokedBound = true;
+    manager.onRevoked(revokedNoticeListener);
+  }
+}
+
+export function unsubscribeConnectionNotices(cb: ConnectionNoticeCallback): void {
+  const index = connectionNoticeListeners.indexOf(cb);
+  if (index >= 0) {
+    connectionNoticeListeners.splice(index, 1);
+  }
+  if (connectionNoticeListeners.length === 0) {
+    const manager = controlChannelManager();
+    if (connectionTransitionsBound) {
+      connectionTransitionsBound = false;
+      manager.offOnlineTransition(onlineTransitionListener);
+    }
   }
 }

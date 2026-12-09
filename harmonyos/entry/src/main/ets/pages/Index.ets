@@ -11,7 +11,14 @@ import { SendConfirmView, SettingsPrivacyView } from '../components/SendAndSetti
 import { DeviceDetailView, DevicesTabView, ReceiveShareView, TransfersTabView } from '../components/TabsAndDetailViews';
 import { DiagnosticsView } from '../diagnostics/DiagnosticsView';
 import { loadPairingSummary, SavedPairingSummary } from '../pairing/PairingAsset';
-import { subscribeControlEvents, syncAutoConnect, unsubscribeControlEvents } from '../services/DiscoveryUiBridge';
+import {
+  ConnectionNoticeKind,
+  subscribeConnectionNotices,
+  subscribeControlEvents,
+  syncAutoConnect,
+  unsubscribeConnectionNotices,
+  unsubscribeControlEvents
+} from '../services/DiscoveryUiBridge';
 
 @Entry
 @Component
@@ -32,12 +39,20 @@ struct Index {
   @State private notifications: NotificationSourceItem[] = [];
   @State private savedPairing: SavedPairingSummary | undefined = undefined;
   @State private loadingPairing: boolean = false;
+  @State private noticeVisible: boolean = false;
+  @State private noticeMessage: string = '';
+  @State private noticeKind: ConnectionNoticeKind = 'online_manual';
+  private noticeHideTimer: number = -1;
 
   aboutToAppear(): void {
     this.notifications = createDefaultNotifications();
     this.controlEventHandler = () => { this.refreshSavedPairing(); };
+    this.connectionNoticeHandler = (kind: ConnectionNoticeKind, message: string) => {
+      this.showConnectionNotice(kind, message);
+    };
     this.refreshSavedPairing();
     subscribeControlEvents(this.controlEventHandler);
+    subscribeConnectionNotices(this.connectionNoticeHandler);
     this.triggerAutoConnect();
   }
 
@@ -48,9 +63,60 @@ struct Index {
 
   aboutToDisappear(): void {
     unsubscribeControlEvents(this.controlEventHandler);
+    unsubscribeConnectionNotices(this.connectionNoticeHandler);
+    if (this.noticeHideTimer >= 0) {
+      clearTimeout(this.noticeHideTimer);
+      this.noticeHideTimer = -1;
+    }
   }
 
   private controlEventHandler: () => void = () => {};
+  private connectionNoticeHandler: (kind: ConnectionNoticeKind, message: string) => void =
+    (kind: ConnectionNoticeKind, message: string) => {};
+
+  private showConnectionNotice(kind: ConnectionNoticeKind, message: string): void {
+    this.noticeKind = kind;
+    this.noticeMessage = message;
+    this.noticeVisible = true;
+    this.getUIContext().getPromptAction().showToast({ message: message, duration: 2800 });
+    this.refreshSavedPairing();
+    if (this.noticeHideTimer >= 0) {
+      clearTimeout(this.noticeHideTimer);
+      this.noticeHideTimer = -1;
+    }
+    this.noticeHideTimer = setTimeout(() => {
+      this.noticeVisible = false;
+      this.noticeHideTimer = -1;
+    }, 5000);
+  }
+
+  private dismissConnectionNotice(): void {
+    this.noticeVisible = false;
+    if (this.noticeHideTimer >= 0) {
+      clearTimeout(this.noticeHideTimer);
+      this.noticeHideTimer = -1;
+    }
+  }
+
+  private noticeColor(): string {
+    if (this.noticeKind === 'revoked') {
+      return '#D93026';
+    }
+    if (this.noticeKind === 'offline') {
+      return '#5B6B82';
+    }
+    return '#15803D';
+  }
+
+  private noticeBackground(): string {
+    if (this.noticeKind === 'revoked') {
+      return '#FDE8E4';
+    }
+    if (this.noticeKind === 'offline') {
+      return '#EEF2F7';
+    }
+    return '#E8F8EC';
+  }
 
   private hostContext(): common.Context | undefined {
     return this.getUIContext().getHostContext();
@@ -282,6 +348,34 @@ struct Index {
         }
         .width('100%')
         .padding({ left: 16, right: 16, top: 12 })
+
+        if (this.noticeVisible) {
+          Column() {
+            Row({ space: 10 }) {
+              Text(this.noticeMessage)
+                .id('connection-notice-text')
+                .fontSize(13)
+                .fontColor(this.noticeColor())
+                .fontWeight(FontWeight.Medium)
+                .layoutWeight(1)
+              Button('关闭')
+                .id('connection-notice-dismiss')
+                .fontSize(12)
+                .height(26)
+                .backgroundColor('#FFFFFF')
+                .fontColor(this.noticeColor())
+                .onClick(() => { this.dismissConnectionNotice(); })
+            }
+            .id('connection-notice-banner')
+            .width('100%')
+            .padding({ left: 14, right: 12, top: 10, bottom: 10 })
+            .borderRadius(10)
+            .backgroundColor(this.noticeBackground())
+            .border({ width: 1, color: this.noticeColor() })
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 4 })
+        }
 
         Tabs({ barPosition: BarPosition.End, index: this.currentTab }) {
           TabContent() {
