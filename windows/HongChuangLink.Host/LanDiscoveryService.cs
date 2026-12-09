@@ -141,6 +141,67 @@ public sealed class LanDiscoveryService : IDisposable
     /// </summary>
     public Task ScanNowAsync(CancellationToken cancellationToken = default) => BroadcastAsync(cancellationToken);
 
+    /// <summary>
+    /// Sends connect-wake frames (unicast to the target and broadcast to the LAN) to prompt the device to open
+    /// its control channel. Two pulses are sent 120 ms apart to ride out packet loss.
+    /// </summary>
+    public async Task SendConnectWakeAsync(string serverId, string? targetIp,
+        CancellationToken cancellationToken = default)
+    {
+        var broadcaster = _broadcaster;
+        if (broadcaster is null)
+        {
+            return;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "hcl_connect",
+            version = 1,
+            instanceId = _instanceId,
+            serverId,
+            deviceName = _deviceName,
+            platform = "windows",
+            httpsPort = _httpsPort
+        }, JsonOptions);
+
+        IPEndPoint? unicast = null;
+        if (!string.IsNullOrWhiteSpace(targetIp) && IPAddress.TryParse(targetIp, out var ip))
+        {
+            unicast = new IPEndPoint(ip, DiscoveryPort);
+        }
+
+        for (var pulse = 0; pulse < 2; pulse++)
+        {
+            if (pulse > 0)
+            {
+                await Task.Delay(120, cancellationToken);
+            }
+
+            if (unicast is not null)
+            {
+                try
+                {
+                    await broadcaster.SendAsync(bytes, unicast, cancellationToken);
+                }
+                catch (Exception error) when (error is SocketException or IOException or ObjectDisposedException)
+                {
+                }
+            }
+
+            foreach (var endpoint in GetBroadcastEndpoints())
+            {
+                try
+                {
+                    await broadcaster.SendAsync(bytes, endpoint, cancellationToken);
+                }
+                catch (Exception error) when (error is SocketException or IOException or ObjectDisposedException)
+                {
+                }
+            }
+        }
+    }
+
     private async Task LoopAsync(CancellationToken cancellationToken)
     {
         while (!cancellationToken.IsCancellationRequested)

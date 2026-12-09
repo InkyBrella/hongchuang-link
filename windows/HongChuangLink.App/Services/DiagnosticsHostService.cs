@@ -377,6 +377,63 @@ public sealed class DiagnosticsHostService : IAsyncDisposable
         }
     }
 
+    public async Task<bool> DisconnectPairedDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        if (_control is null || string.IsNullOrWhiteSpace(deviceId))
+        {
+            return false;
+        }
+
+        var disconnected = await _control.DisconnectAsync(deviceId, cancellationToken);
+        if (disconnected)
+        {
+            RaiseDevicesStateChanged();
+        }
+
+        return disconnected;
+    }
+
+    public async Task<bool> ConnectPairedDeviceAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId) || _control is null)
+        {
+            return false;
+        }
+
+        if (_control.IsOnline(deviceId))
+        {
+            return true;
+        }
+
+        if (_discovery is null || _identity is null)
+        {
+            return false;
+        }
+
+        var matched = GetPairedDevices().FirstOrDefault(device =>
+            string.Equals(device.DeviceId, deviceId, StringComparison.Ordinal));
+        var targetIp = matched?.LastKnownIp;
+        var serverId = _identity.ServerId;
+
+        await _discovery.SendConnectWakeAsync(serverId, targetIp, cancellationToken);
+        for (var attempt = 0; attempt < 14; attempt++)
+        {
+            await Task.Delay(250, cancellationToken);
+            if (_control.IsOnline(deviceId))
+            {
+                RaiseDevicesStateChanged();
+                return true;
+            }
+
+            if (attempt == 4)
+            {
+                await _discovery.SendConnectWakeAsync(serverId, targetIp, cancellationToken);
+            }
+        }
+
+        return _control.IsOnline(deviceId);
+    }
+
     public async Task UpdateConnectionPreferencesAsync(bool autoScanEnabled, string autoConnectMode,
         CancellationToken cancellationToken = default)
     {

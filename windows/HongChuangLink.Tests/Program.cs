@@ -695,7 +695,16 @@ static async Task RunPersistentTestsAsync(CancellationToken token)
             Require(cancelled.GetProperty("type").GetString() == "offer_changed" &&
                 cancelled.GetProperty("active").GetBoolean() == false, "offer_changed after cancel");
 
-            await controlSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, token);
+            Require(await control.DisconnectAsync(qrDeviceId!, token), "manual disconnect active control session");
+            var disconnectFrame = await ReceiveJsonAsync(controlSocket, token);
+            Require(disconnectFrame.GetProperty("type").GetString() == "disconnect" &&
+                disconnectFrame.GetProperty("deviceId").GetString() == qrDeviceId,
+                "disconnect frame pushed on manual disconnect");
+            Require(!control.IsOnline(qrDeviceId), "device marked offline immediately after manual disconnect");
+            var stillAuthorized = await SendAsync(authClient, Authorized(HttpMethod.Get,
+                new Uri(origin, "/v1/devices/self"), qrCredential), token);
+            Require(stillAuthorized.Status == HttpStatusCode.OK,
+                "manual disconnect preserves stored pairing credential");
         }
 
         // ---- Revoke via HTTP DELETE closes active control socket and rejects HTTP ----
