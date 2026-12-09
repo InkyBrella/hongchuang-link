@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { http } from '@kit.NetworkKit';
 import {
   loadAutoConnectMode,
   loadAutoScanEnabled,
@@ -13,6 +14,7 @@ import {
 import {
   DiscoveredComputerInfo,
   discoverNearbyComputers,
+  setConnectWakeHandler,
   stopPhoneDiscoveryResponder,
   syncPhoneDiscoveryResponder
 } from '../discovery/LanDiscoveryManager';
@@ -24,6 +26,8 @@ import {
   submitPairRequest
 } from '../discovery/PairRequestClient';
 import { ConnectOutcome, controlChannelManager } from '../discovery/ControlChannelManager';
+import { loadStoredPairingByDevice, removeStoredPairingByDevice } from '../pairing/PairingAsset';
+import { pairedTransferRequest } from '../pairing/PairingConnection';
 
 export type AutoConnectMode = 'never' | 'defaultOnly' | 'allPaired';
 
@@ -86,6 +90,12 @@ let controlEventsBound: boolean = false;
 const connectionNoticeListeners: ConnectionNoticeCallback[] = [];
 let connectionTransitionsBound: boolean = false;
 let connectionRevokedBound: boolean = false;
+
+function ensureWakeHandlerBound(): void {
+  setConnectWakeHandler((serverId: string, address: string, httpsPort: number) => {
+    controlChannelManager().connectByServerWake(serverId, address, httpsPort).catch(() => {});
+  });
+}
 
 const onlineTransitionListener = (deviceId: string, deviceName: string, online: boolean, isAuto: boolean): void => {
   if (online) {
@@ -202,6 +212,7 @@ export async function saveDiscoveryPreferences(context: common.Context,
 }
 
 export async function syncDiscoveryResponder(context: common.Context): Promise<void> {
+  ensureWakeHandlerBound();
   let autoScanEnabled = true;
   try {
     autoScanEnabled = await loadAutoScanEnabled(context);
@@ -465,13 +476,19 @@ export async function removePairedComputer(context: common.Context,
     return { success: false, statusText: '未找到要删除的配对电脑。', isError: true };
   }
   try {
-    controlChannelManager().disconnectComputer(deviceId);
+    controlChannelManager().disconnectComputer(deviceId, false);
+    const pairing = await loadStoredPairingByDevice(deviceId);
+    if (pairing !== undefined) {
+      await pairedTransferRequest(pairing, http.RequestMethod.DELETE,
+        '/v1/devices/' + encodeURIComponent(deviceId), undefined, 2500, 0).catch(() => {});
+    }
+    await removeStoredPairingByDevice(deviceId).catch(() => {});
     await removePairedComputerRecord(context, deviceId);
   } catch (_) {
     return { success: false, statusText: '删除配对时出现异常，请稍后重试。', isError: true };
   }
   await controlChannelManager().applyAutoConnectPolicy(context);
-  return { success: true, statusText: '已删除配对并断开与该电脑的连接。', isError: false };
+  return { success: true, statusText: '已删除配对并撤销授权。', isError: false };
 }
 
 export async function connectComputer(context: common.Context, deviceId: string): Promise<DiscoveryActionResult> {
@@ -512,6 +529,7 @@ export async function syncAutoConnect(context: common.Context): Promise<void> {
 }
 
 export function subscribeControlEvents(onStateChanged: () => void): void {
+  ensureWakeHandlerBound();
   if (controlEventListeners.indexOf(onStateChanged) < 0) {
     controlEventListeners.push(onStateChanged);
   }

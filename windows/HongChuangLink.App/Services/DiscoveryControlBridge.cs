@@ -137,6 +137,26 @@ public static class DiscoveryControlBridge
         return host.RejectPairRequestAsync(requestId, cancellationToken);
     }
 
+    public static Task<bool> ConnectPairedDeviceAsync(
+        DiagnosticsHostService host,
+        string deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        return host.ConnectPairedDeviceAsync(deviceId, cancellationToken);
+    }
+
+    public static Task<bool> DisconnectPairedDeviceAsync(
+        DiagnosticsHostService host,
+        string deviceId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+        return host.DisconnectPairedDeviceAsync(deviceId, cancellationToken);
+    }
+
     public static Task<bool> SetDefaultDeviceAsync(
         DiagnosticsHostService host,
         string deviceId,

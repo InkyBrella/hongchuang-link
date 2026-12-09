@@ -79,10 +79,22 @@ export struct SettingsPrivacyView {
   @State private discoveryStatus: string = '';
   @State private discoveryFailed: boolean = false;
   @State private savingPreferences: boolean = false;
+  private discoveryStatusTimer: number = -1;
 
   aboutToAppear(): void {
     this.autoConnectOptions = createAutoConnectOptions();
     this.loadDiscovery();
+  }
+
+  aboutToDisappear(): void {
+    this.clearDiscoveryStatusTimer();
+  }
+
+  private clearDiscoveryStatusTimer(): void {
+    if (this.discoveryStatusTimer >= 0) {
+      clearTimeout(this.discoveryStatusTimer);
+      this.discoveryStatusTimer = -1;
+    }
   }
 
   private hostContext(): common.Context | undefined {
@@ -110,12 +122,25 @@ export struct SettingsPrivacyView {
       await saveDiscoveryPreferences(context, { autoScanEnabled: autoScanEnabled, autoConnectMode: normalized });
       this.discoveryStatus = '已保存设备发现与自动连接设置。';
       this.discoveryFailed = false;
+      this.scheduleDiscoveryStatusClear();
     } catch (_) {
       this.discoveryStatus = '保存设置失败，请稍后重试。';
       this.discoveryFailed = true;
+      this.scheduleDiscoveryStatusClear();
     } finally {
       this.savingPreferences = false;
     }
+  }
+
+  private scheduleDiscoveryStatusClear(): void {
+    if (this.discoveryStatus.length === 0) {
+      return;
+    }
+    this.clearDiscoveryStatusTimer();
+    this.discoveryStatusTimer = setTimeout(() => {
+      this.discoveryStatus = '';
+      this.discoveryStatusTimer = -1;
+    }, 3500);
   }
 
   @Builder
