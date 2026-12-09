@@ -189,31 +189,6 @@
                             </Grid>
                         </Border>
 
-                        <!-- 当前配对手机状态卡片 -->
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                CornerRadius="10"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                Padding="16">
-                            <StackPanel Spacing="10">
-                                <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                    <TextBlock Text="当前配对手机" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                    <Border x:Name="PairedPhoneBadgeBorder"
-                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                            CornerRadius="4"
-                                            Padding="8,2"
-                                            VerticalAlignment="Center">
-                                        <TextBlock x:Name="PairedPhoneBadgeText" Text="未配对" FontSize="11" />
-                                    </Border>
-                                </StackPanel>
-                                <TextBlock x:Name="PairedPhoneDetailText"
-                                           Text="尚未配对鸿蒙手机。点击「配对二维码」用手机扫码确认后即可双向收发文件。"
-                                           FontSize="13"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                           TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-
                         <!-- 待审批手机连接请求横幅：仅在有挂起请求时展开 -->
                         <Border x:Name="PendingPairRequestBanner"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -336,6 +311,12 @@
                                 <StackPanel x:Name="PairedDevicesHost" Spacing="8" />
                             </StackPanel>
                         </Border>
+
+                    </StackPanel>
+
+                    <!-- 2. 传输页 -->
+                    <StackPanel x:Name="TransfersSection" Spacing="16" Visibility="Collapsed">
+                        <TextBlock Text="文件传输与完整性校验" FontSize="22" FontWeight="SemiBold" />
 
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 CornerRadius="10"
@@ -461,44 +442,6 @@
                                     </Grid>
                                 </Border>
                             </StackPanel>
-                        </Border>
-                    </StackPanel>
-
-                    <!-- 2. 传输页 -->
-                    <StackPanel x:Name="TransfersSection" Spacing="16" Visibility="Collapsed">
-                        <TextBlock Text="文件传输与完整性校验" FontSize="22" FontWeight="SemiBold" />
-
-                        <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                CornerRadius="10"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1"
-                                Padding="16">
-                            <Grid ColumnSpacing="12">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Spacing="4">
-                                    <TextBlock Text="电脑 → 手机文件分享" FontWeight="SemiBold" />
-                                    <TextBlock x:Name="TransfersReverseShareSummaryText"
-                                               Text="当前暂无生效中的电脑文件分享。"
-                                               FontSize="13"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                               TextWrapping="Wrap" />
-                                </StackPanel>
-                                <Button Grid.Column="1"
-                                        VerticalAlignment="Center"
-                                        Content="选择文件分享"
-                                        Style="{StaticResource AccentButtonStyle}"
-                                        Click="OnGoToShareWorkspaceClick" />
-                                <Button x:Name="TransfersCancelShareButton"
-                                        Grid.Column="2"
-                                        VerticalAlignment="Center"
-                                        Content="取消当前分享"
-                                        Visibility="Collapsed"
-                                        Click="OnCancelShareClick" />
-                            </Grid>
                         </Border>
 
                         <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

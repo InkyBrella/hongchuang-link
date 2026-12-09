@@ -11,7 +11,9 @@ import {
 } from '../discovery/DeviceSettingsStore';
 import {
   DiscoveredComputerInfo,
-  discoverNearbyComputers
+  discoverNearbyComputers,
+  stopPhoneDiscoveryResponder,
+  syncPhoneDiscoveryResponder
 } from '../discovery/LanDiscoveryManager';
 import {
   DiscoverHostInfo,
@@ -166,7 +168,7 @@ function discoveredToNearbyItem(info: DiscoveredComputerInfo): NearbyComputerIte
 
 async function resolveHostInfo(target: NearbyComputerItem): Promise<DiscoverHostInfo> {
   const cached = discoveredHosts.get(target.instanceId);
-  if (cached !== undefined) {
+  if (cached !== undefined && cached.caDer.length > 0 && cached.spkiSha256.length > 0) {
     return cached;
   }
   const fetched = await fetchDiscoverInfo(target.address, target.port);
@@ -194,6 +196,33 @@ export async function saveDiscoveryPreferences(context: common.Context,
     throw new Error('无法保存设备发现设置：' + String(error));
   }
   await controlChannelManager().applyAutoConnectPolicy(context);
+  await syncDiscoveryResponder(context);
+}
+
+export async function syncDiscoveryResponder(context: common.Context): Promise<void> {
+  let autoScanEnabled = true;
+  try {
+    autoScanEnabled = await loadAutoScanEnabled(context);
+  } catch (_) {
+    autoScanEnabled = true;
+  }
+  const knownIps: string[] = [];
+  try {
+    const records = await loadPairedComputerRecords(context);
+    for (let index = 0; index < records.length; index++) {
+      const address = records[index].address;
+      if (address.length > 0 && knownIps.indexOf(address) < 0) {
+        knownIps.push(address);
+      }
+    }
+  } catch (_) {
+    knownIps.length = 0;
+  }
+  await syncPhoneDiscoveryResponder(autoScanEnabled, knownIps);
+}
+
+export function stopDiscoveryResponder(): void {
+  stopPhoneDiscoveryResponder();
 }
 
 export async function loadPairedComputers(context?: common.Context): Promise<PairedComputerItem[]> {

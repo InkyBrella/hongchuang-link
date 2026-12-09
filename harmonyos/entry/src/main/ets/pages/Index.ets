@@ -13,9 +13,11 @@ import { DiagnosticsView } from '../diagnostics/DiagnosticsView';
 import { loadPairingSummary, SavedPairingSummary } from '../pairing/PairingAsset';
 import {
   ConnectionNoticeKind,
+  stopDiscoveryResponder,
   subscribeConnectionNotices,
   subscribeControlEvents,
   syncAutoConnect,
+  syncDiscoveryResponder,
   unsubscribeConnectionNotices,
   unsubscribeControlEvents
 } from '../services/DiscoveryUiBridge';
@@ -64,6 +66,7 @@ struct Index {
   aboutToDisappear(): void {
     unsubscribeControlEvents(this.controlEventHandler);
     unsubscribeConnectionNotices(this.connectionNoticeHandler);
+    stopDiscoveryResponder();
     if (this.noticeHideTimer >= 0) {
       clearTimeout(this.noticeHideTimer);
       this.noticeHideTimer = -1;
@@ -128,6 +131,8 @@ struct Index {
       return;
     }
     syncAutoConnect(context).catch(() => {
+    });
+    syncDiscoveryResponder(context).catch(() => {
     });
   }
 
