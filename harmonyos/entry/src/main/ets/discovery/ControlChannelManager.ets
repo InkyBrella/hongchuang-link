@@ -245,7 +245,9 @@ export class ControlChannelManager {
         });
       });
       try {
-        const created = await ws.connect('wss://' + pairing.address + ':' + pairing.port + '/v1/control',
+        const created = await ws.connect(
+          'wss://' + pairing.address + ':' + pairing.port + '/v1/control?token=' +
+            encodeURIComponent(pairing.credential),
           { header: authHeader, caPath: caPath, proxy: 'no-proxy' });
         if (!created) {
           this.teardown(connection);

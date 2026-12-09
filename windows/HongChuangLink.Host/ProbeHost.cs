@@ -319,15 +319,28 @@ public static class ProbeHost
     {
         http.Response.Headers.CacheControl = "no-store";
         var authorization = http.Request.Headers.Authorization;
-        string? deviceId = null;
+        string? credential = null;
         if (authorization is { Count: > 0 } && authorization.ToString() is { Length: > 7 } header &&
             header.AsSpan(0, 7).Equals("Bearer ", StringComparison.OrdinalIgnoreCase))
         {
-            var credential = header[7..];
-            if (authorize(credential))
+            credential = header[7..];
+        }
+
+        // The control WebSocket always runs inside the persistent CA TLS channel; accepting the credential
+        // from the query string covers real-device NetworkKit builds that drop custom request headers.
+        if (string.IsNullOrEmpty(credential))
+        {
+            var queryToken = http.Request.Query["token"].ToString();
+            if (!string.IsNullOrEmpty(queryToken))
             {
-                deviceId = context.Devices.FindDeviceIdByCredential(credential);
+                credential = queryToken;
             }
+        }
+
+        string? deviceId = null;
+        if (!string.IsNullOrEmpty(credential) && authorize(credential))
+        {
+            deviceId = context.Devices.FindDeviceIdByCredential(credential);
         }
 
         if (deviceId is null || !http.WebSockets.IsWebSocketRequest)
@@ -476,7 +489,11 @@ public static class ProbeHost
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server =>
-            server.Listen(address, port, listener => listener.UseHttps(serverCertificate)));
+            server.Listen(address, port, listener =>
+            {
+                listener.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1;
+                listener.UseHttps(serverCertificate);
+            }));
         var app = builder.Build();
         app.UseWebSockets();
         app.MapGet("/v1/health", () => Results.Json(new { status = "ok", protocolVersion = 1 }));
