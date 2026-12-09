@@ -23,17 +23,21 @@ public static class PairingQrDialogBuilder
         void UpdateStatus()
         {
             var remaining = PairingSession.InvitationLifetime - TimeProvider.System.GetElapsedTime(issuedAt);
-            if (host.Pairing != pairing || pairing.IsPaired || remaining <= TimeSpan.Zero)
+            var sessionGone = host.Pairing != pairing;
+            var singlePaired = pairing.IsPaired && !pairing.AllowsMultipleDevices;
+            if (sessionGone || singlePaired || remaining <= TimeSpan.Zero)
             {
                 qr.Source = null;
-                status.Text = host.Pairing != pairing ? "接收会话已停止" :
-                    pairing.IsPaired ? "已配对，可在手机上选择文件并发送。" : "二维码已过期";
-                refresh.IsEnabled = host.Pairing == pairing && !pairing.IsPaired;
+                status.Text = sessionGone ? "接收会话已停止" :
+                    singlePaired ? "已配对，可在手机上选择文件并发送。" : "二维码已过期";
+                refresh.IsEnabled = host.Pairing == pairing && !singlePaired;
                 timer.Stop();
                 return;
             }
 
-            status.Text = $"等待手机确认 · 剩余 {Math.Ceiling(remaining.TotalSeconds):0} 秒";
+            status.Text = pairing.IsPaired
+                ? $"已配对一台手机 · 可继续扫码连接第二台 · 剩余 {Math.Ceiling(remaining.TotalSeconds):0} 秒"
+                : $"等待手机确认 · 剩余 {Math.Ceiling(remaining.TotalSeconds):0} 秒";
         }
 
         async Task IssueAsync()
@@ -79,7 +83,7 @@ public static class PairingQrDialogBuilder
                 pairing.CloseInvitation();
                 timer.Stop();
                 status.Text = "无法生成二维码，请重试。";
-                refresh.IsEnabled = host.Pairing == pairing && !pairing.IsPaired;
+                refresh.IsEnabled = host.Pairing == pairing && (!pairing.IsPaired || pairing.AllowsMultipleDevices);
             }
         }
 

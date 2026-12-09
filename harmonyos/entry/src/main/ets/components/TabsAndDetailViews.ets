@@ -2,15 +2,20 @@ import { common } from '@kit.AbilityKit';
 import { DownloadPanel } from '../download/DownloadPanel';
 import {
   cancelOutgoingRequest,
+  connectComputer,
+  disconnectComputer,
   loadDiscoveryPreferences,
   loadPairedComputers,
   NearbyComputerItem,
   OutgoingPairRequestState,
   PairedComputerItem,
+  pollOutgoingRequest,
   removePairedComputer,
   requestConnection,
   scanNearbyComputers,
-  setDefaultComputer
+  setDefaultComputer,
+  subscribeControlEvents,
+  unsubscribeControlEvents
 } from '../services/DiscoveryUiBridge';
 
 function emptyOutgoingState(): OutgoingPairRequestState {
@@ -20,7 +25,9 @@ function emptyOutgoingState(): OutgoingPairRequestState {
     targetEndpoint: '',
     verificationCode: '',
     statusText: '',
-    isError: false
+    isError: false,
+    requestId: '',
+    targetInstanceId: ''
   };
 }
 
@@ -102,6 +109,7 @@ export struct DevicesTabView {
   @Prop pairedEndpoint: string = '';
   @Prop @Watch('onPairingChanged') pairedDeviceId: string = '';
   onOpenRoute: (route: string) => void = () => {};
+  onRefreshPairing: () => void = () => {};
 
   @State private nearbyComputers: NearbyComputerItem[] = [];
   @State private pairedComputers: PairedComputerItem[] = [];
@@ -112,9 +120,20 @@ export struct DevicesTabView {
   @State private actionStatus: string = '';
   @State private actionFailed: boolean = false;
   @State private autoScanEnabled: boolean = true;
+  private pollTimer: number = -1;
+  private controlHandler: () => void = () => {};
 
   aboutToAppear(): void {
+    this.controlHandler = () => {
+      this.reloadPaired();
+    };
+    subscribeControlEvents(this.controlHandler);
     this.refreshAll();
+  }
+
+  aboutToDisappear(): void {
+    this.stopPolling();
+    unsubscribeControlEvents(this.controlHandler);
   }
 
   private onPairingChanged(): void {
@@ -145,14 +164,54 @@ export struct DevicesTabView {
     if (this.scanning) {
       return;
     }
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
     this.scanning = true;
     this.scanFailed = false;
     this.scanStatus = '正在扫描同一局域网内的电脑…';
-    const result = await scanNearbyComputers();
+    const result = await scanNearbyComputers(context);
     this.nearbyComputers = result.computers;
     this.scanStatus = result.statusText;
     this.scanFailed = result.isError;
     this.scanning = false;
+  }
+
+  private stopPolling(): void {
+    if (this.pollTimer >= 0) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
+  }
+
+  private startPolling(): void {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => {
+      this.tickOutgoing();
+    }, 1500);
+  }
+
+  private async tickOutgoing(): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined || !this.outgoing.active) {
+      this.stopPolling();
+      return;
+    }
+    const current = this.outgoing;
+    const next = await pollOutgoingRequest(context, current);
+    if (!this.outgoing.active || this.outgoing.requestId !== current.requestId) {
+      this.stopPolling();
+      return;
+    }
+    this.outgoing = next;
+    if (!next.active) {
+      this.stopPolling();
+      if (!next.isError) {
+        await this.reloadPaired();
+        this.onRefreshPairing();
+      }
+    }
   }
 
   private async beginRequest(target: NearbyComputerItem): Promise<void> {
@@ -167,7 +226,9 @@ export struct DevicesTabView {
       targetEndpoint: `${target.address}:${target.port}`,
       verificationCode: '',
       statusText: '正在向电脑发起连接请求，请稍候…',
-      isError: false
+      isError: false,
+      requestId: '',
+      targetInstanceId: target.instanceId
     };
     const next = await requestConnection(target);
     if (this.outgoing.targetEndpoint !== next.targetEndpoint) {
@@ -175,6 +236,7 @@ export struct DevicesTabView {
     }
     if (next.active) {
       this.outgoing = next;
+      this.startPolling();
       return;
     }
     this.outgoing = emptyOutgoingState();
@@ -183,6 +245,7 @@ export struct DevicesTabView {
   }
 
   private cancelWaiting(): void {
+    this.stopPolling();
     this.outgoing = cancelOutgoingRequest(this.outgoing);
   }
 
@@ -195,6 +258,7 @@ export struct DevicesTabView {
     this.actionStatus = result.statusText;
     this.actionFailed = result.isError;
     await this.reloadPaired();
+    this.onRefreshPairing();
   }
 
   private async deletePairing(deviceId: string): Promise<void> {
@@ -206,6 +270,27 @@ export struct DevicesTabView {
     this.actionStatus = result.statusText;
     this.actionFailed = result.isError;
     await this.reloadPaired();
+    this.onRefreshPairing();
+  }
+
+  private async connectPaired(deviceId: string): Promise<void> {
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
+    const result = await connectComputer(context, deviceId);
+    this.actionStatus = result.statusText;
+    this.actionFailed = result.isError;
+    await this.reloadPaired();
+    this.onRefreshPairing();
+  }
+
+  private async disconnectPaired(deviceId: string): Promise<void> {
+    const result = disconnectComputer(deviceId);
+    this.actionStatus = result.statusText;
+    this.actionFailed = result.isError;
+    await this.reloadPaired();
+    this.onRefreshPairing();
   }
 
   @Builder
@@ -287,6 +372,21 @@ export struct DevicesTabView {
             .backgroundColor('#E6E8EB')
             .fontColor('#182431')
             .onClick(() => { this.makeDefault(item.deviceId); })
+        }
+        if (item.isOnline) {
+          Button('断开连接')
+            .id(`paired-disconnect-${item.deviceId}`)
+            .fontSize(12)
+            .height(30)
+            .backgroundColor('#FDE8E4')
+            .fontColor('#D93026')
+            .onClick(() => { this.disconnectPaired(item.deviceId); })
+        } else {
+          Button('连接')
+            .id(`paired-connect-${item.deviceId}`)
+            .fontSize(12)
+            .height(30)
+            .onClick(() => { this.connectPaired(item.deviceId); })
         }
         Button('发送/接收文件')
           .id(`paired-files-${item.deviceId}`)

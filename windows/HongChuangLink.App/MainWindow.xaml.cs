@@ -55,6 +55,7 @@ public sealed partial class MainWindow : Window
         NetworkInterfaceComboBox.SelectedIndex = candidates.Count > 1 ? 1 : 0;
 
         PcNameTextBox.Text = Environment.MachineName;
+        SyncDeviceName();
         SaveFolderTextBox.Text = Path.Combine(_receiveRoot, "inbox");
 
         _notificationSources = [.. NotificationDefaults.CreateDefault()];
@@ -291,6 +292,15 @@ public sealed partial class MainWindow : Window
         });
     }
 
+    private void SyncDeviceName()
+    {
+        var name = PcNameTextBox.Text?.Trim();
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            _diagnostics.DeviceName = name;
+        }
+    }
+
     private async Task EnsureReceiveHostAsync()
     {
         if (_isClosingCleanedUp || _shareBusy || _discoveryBusy)
@@ -302,6 +312,8 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+
+        SyncDeviceName();
 
         var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
         var portText = ProbePortTextBox.Text.Trim();
@@ -1103,6 +1115,7 @@ public sealed partial class MainWindow : Window
 
     private async void OnStartProbeClick(object sender, RoutedEventArgs e)
     {
+        SyncDeviceName();
         var ip = NetworkInterfaceComboBox.SelectedItem as string ?? "127.0.0.1";
         if (!int.TryParse(ProbePortTextBox.Text.Trim(), out var port))
         {
@@ -1174,6 +1187,8 @@ public sealed partial class MainWindow : Window
         MainNavView.SelectedItem = NavDevicesItem;
         try
         {
+            SyncDeviceName();
+
             if (_diagnostics.IsRunning && _diagnostics.Pairing is null)
             {
                 ProbeStatusText.Text = "请先停止诊断宿主，再开启文件接收会话。";
@@ -1198,7 +1213,7 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
-            if (pairing.IsPaired)
+            if (pairing.IsPaired && !pairing.AllowsMultipleDevices)
             {
                 ProbeStatusText.Text = "当前会话已配对一台手机。要更换设备，请停止接收并重新生成配对码。";
                 return;

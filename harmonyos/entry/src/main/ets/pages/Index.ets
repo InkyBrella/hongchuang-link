@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { common } from '@kit.AbilityKit';
 import {
   createDefaultNotifications,
   NotificationSourceItem,
@@ -10,6 +11,7 @@ import { SendConfirmView, SettingsPrivacyView } from '../components/SendAndSetti
 import { DeviceDetailView, DevicesTabView, ReceiveShareView, TransfersTabView } from '../components/TabsAndDetailViews';
 import { DiagnosticsView } from '../diagnostics/DiagnosticsView';
 import { loadPairingSummary, SavedPairingSummary } from '../pairing/PairingAsset';
+import { subscribeControlEvents, syncAutoConnect, unsubscribeControlEvents } from '../services/DiscoveryUiBridge';
 
 @Entry
 @Component
@@ -33,7 +35,34 @@ struct Index {
 
   aboutToAppear(): void {
     this.notifications = createDefaultNotifications();
+    this.controlEventHandler = () => { this.refreshSavedPairing(); };
     this.refreshSavedPairing();
+    subscribeControlEvents(this.controlEventHandler);
+    this.triggerAutoConnect();
+  }
+
+  onPageShow(): void {
+    this.refreshSavedPairing();
+    this.triggerAutoConnect();
+  }
+
+  aboutToDisappear(): void {
+    unsubscribeControlEvents(this.controlEventHandler);
+  }
+
+  private controlEventHandler: () => void = () => {};
+
+  private hostContext(): common.Context | undefined {
+    return this.getUIContext().getHostContext();
+  }
+
+  private triggerAutoConnect(): void {
+    const context = this.hostContext();
+    if (context === undefined) {
+      return;
+    }
+    syncAutoConnect(context).catch(() => {
+    });
   }
 
   private async refreshSavedPairing(): Promise<void> {
@@ -261,7 +290,8 @@ struct Index {
                 hasPairing: this.savedPairing !== undefined,
                 pairedEndpoint: this.pairedEndpoint(),
                 pairedDeviceId: this.pairedDeviceId(),
-                onOpenRoute: (r: string) => { this.openRoute(r); }
+                onOpenRoute: (r: string) => { this.openRoute(r); },
+                onRefreshPairing: () => { this.refreshSavedPairing(); }
               })
             }
             .width('100%')

@@ -151,7 +151,7 @@ async function performRequest(url: string, method: rcp.HttpMethod, headers: rcp.
 export async function fetchDiscoverInfo(address: string, port: number): Promise<DiscoverHostInfo> {
   const url = 'https://' + address + ':' + String(port) + '/v1/discover/info';
   const headers: rcp.RequestHeaders = {};
-  const response = await performRequest(url, rcp.HttpMethod.GET, headers, undefined, '', '', false);
+  const response = await performRequest(url, 'GET', headers, undefined, '', '', false);
   if (response.statusCode !== 200) {
     throw new Error('电脑未返回发现信息。');
   }
@@ -179,7 +179,7 @@ export async function submitPairRequest(info: DiscoverHostInfo, clientName: stri
   const url = 'https://' + info.address + ':' + String(info.httpsPort) + '/v1/pair/requests';
   const headers: rcp.RequestHeaders = { 'Content-Type': 'application/json' };
   const body: PairRequestBody = { clientName, platform: 'harmonyos' };
-  const response = await performRequest(url, rcp.HttpMethod.POST, headers, JSON.stringify(body), caPem, info.spkiSha256, true);
+  const response = await performRequest(url, 'POST', headers, JSON.stringify(body), caPem, info.spkiSha256, true);
   if (response.statusCode !== 201) {
     throw new Error('电脑拒绝了配对请求。');
   }
@@ -202,7 +202,7 @@ export async function pollPairRequestOnce(context: common.Context, info: Discove
   const caPem = derToPem(info.caDer);
   const url = 'https://' + info.address + ':' + String(info.httpsPort) + '/v1/pair/requests/' + requestId;
   const headers: rcp.RequestHeaders = {};
-  const response = await performRequest(url, rcp.HttpMethod.GET, headers, undefined, caPem, info.spkiSha256, true);
+  const response = await performRequest(url, 'GET', headers, undefined, caPem, info.spkiSha256, true);
   if (response.statusCode !== 200) {
     throw new Error('电脑未返回配对状态。');
   }
