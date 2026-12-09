@@ -24,7 +24,8 @@ public sealed class PairRequestStore
         _clock = clock ?? TimeProvider.System;
     }
 
-    public (string RequestId, string VerificationCode)? Create(string? clientName, string? platform, string remoteIp)
+    public (string RequestId, string VerificationCode)? Create(string? clientName, string? platform, string remoteIp,
+        string? clientInstanceId = null)
     {
         lock (_gate)
         {
@@ -41,6 +42,7 @@ public sealed class PairRequestStore
                 RequestId = requestId,
                 ClientName = CleanName(clientName, platform),
                 Platform = NormalizePlatform(platform),
+                ClientInstanceId = string.IsNullOrWhiteSpace(clientInstanceId) ? null : clientInstanceId.Trim(),
                 RemoteIp = remoteIp,
                 VerificationCode = code,
                 ExpiresAtUtc = _clock.GetUtcNow() + Lifetime,
@@ -142,6 +144,14 @@ public sealed class PairRequestStore
         }
     }
 
+    public string? GetClientInstanceId(string? requestId)
+    {
+        lock (_gate)
+        {
+            return requestId is not null && _byId.TryGetValue(requestId, out var entry) ? entry.ClientInstanceId : null;
+        }
+    }
+
     private void PruneLocked()
     {
         var now = _clock.GetUtcNow();
@@ -182,6 +192,7 @@ public sealed class PairRequestStore
         public string RequestId { get; init; } = string.Empty;
         public string ClientName { get; init; } = string.Empty;
         public string Platform { get; init; } = "harmonyos";
+        public string? ClientInstanceId { get; init; }
         public string RemoteIp { get; init; } = string.Empty;
         public string VerificationCode { get; init; } = string.Empty;
         public DateTimeOffset ExpiresAtUtc { get; init; }

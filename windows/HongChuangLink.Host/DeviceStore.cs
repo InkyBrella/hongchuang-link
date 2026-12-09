@@ -28,6 +28,11 @@ public sealed class DeviceStore : IDisposable
     /// </summary>
     public event Action? StateChanged;
 
+    /// <summary>
+    /// Raised after an old device entry is superseded (for example the same phone re-pairs) and removed.
+    /// </summary>
+    public event Action<string>? DeviceReplaced;
+
     public DeviceStore(string stateDirectory, TimeProvider? clock = null)
     {
         if (string.IsNullOrWhiteSpace(stateDirectory))
@@ -111,7 +116,8 @@ public sealed class DeviceStore : IDisposable
         return null;
     }
 
-    public (string DeviceId, string Credential)? AddDevice(string deviceName, string platform, string? lastKnownIp)
+    public (string DeviceId, string Credential)? AddDevice(string deviceName, string platform, string? lastKnownIp,
+        string? clientInstanceId = null)
     {
         lock (_gate)
         {
@@ -120,11 +126,46 @@ public sealed class DeviceStore : IDisposable
                 return null;
             }
 
+            var cleanClient = string.IsNullOrWhiteSpace(clientInstanceId) ? null : clientInstanceId.Trim();
+            var normIp = NormalizeIp(lastKnownIp);
+            var removed = new List<DeviceEntry>();
+            var inheritDefault = false;
+            if (cleanClient is not null)
+            {
+                (removed, inheritDefault) = DetachSupersededLocked(cleanClient, normIp);
+            }
+
             var credential = NewSecret(32);
             var deviceId = NewSecret(16);
             var device = CreateEntry(deviceId, credential, deviceName, platform, lastKnownIp);
+            if (cleanClient is not null)
+            {
+                device.ClientInstanceId = cleanClient;
+            }
+
+            if (inheritDefault || _state.Devices.Count == 0)
+            {
+                foreach (var other in _state.Devices)
+                {
+                    other.IsDefault = false;
+                }
+
+                device.IsDefault = true;
+            }
+
             _state.Devices.Add(device);
             SaveLocked();
+            foreach (var old in removed)
+            {
+                try
+                {
+                    DeviceReplaced?.Invoke(old.DeviceId);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             return (deviceId, credential);
         }
     }
@@ -134,7 +175,7 @@ public sealed class DeviceStore : IDisposable
     /// The credential is stored only as a hash.
     /// </summary>
     public bool RecordDevice(string deviceId, string credential, string? deviceName, string? platform,
-        string? lastKnownIp)
+        string? lastKnownIp, string? clientInstanceId = null)
     {
         if (string.IsNullOrEmpty(deviceId) || string.IsNullOrEmpty(credential))
         {
@@ -153,8 +194,44 @@ public sealed class DeviceStore : IDisposable
                 return false;
             }
 
-            _state.Devices.Add(CreateEntry(deviceId, credential, deviceName, platform, lastKnownIp));
+            var cleanClient = string.IsNullOrWhiteSpace(clientInstanceId) ? null : clientInstanceId.Trim();
+            var normIp = NormalizeIp(lastKnownIp);
+            var removed = new List<DeviceEntry>();
+            var inheritDefault = false;
+            if (cleanClient is not null)
+            {
+                (removed, inheritDefault) = DetachSupersededLocked(cleanClient, normIp);
+            }
+
+            var device = CreateEntry(deviceId, credential, deviceName, platform, lastKnownIp);
+            if (cleanClient is not null)
+            {
+                device.ClientInstanceId = cleanClient;
+            }
+
+            if (inheritDefault || _state.Devices.Count == 0)
+            {
+                foreach (var other in _state.Devices)
+                {
+                    other.IsDefault = false;
+                }
+
+                device.IsDefault = true;
+            }
+
+            _state.Devices.Add(device);
             SaveLocked();
+            foreach (var old in removed)
+            {
+                try
+                {
+                    DeviceReplaced?.Invoke(old.DeviceId);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             return true;
         }
     }
@@ -300,6 +377,106 @@ public sealed class DeviceStore : IDisposable
         }
     }
 
+    public IReadOnlyList<string> GetPairedIdentifiers()
+    {
+        lock (_gate)
+        {
+            var identifiers = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var device in _state.Devices)
+            {
+                identifiers.Add(device.DeviceId);
+                if (!string.IsNullOrWhiteSpace(device.ClientInstanceId))
+                {
+                    identifiers.Add(device.ClientInstanceId);
+                }
+            }
+
+            return identifiers.ToArray();
+        }
+    }
+
+    /// <summary>
+    /// Removes existing entries that represent the same physical phone (matching client instance id, or an
+    /// offline entry matching the same IP) and reports whether any of them was the default device.
+    /// </summary>
+    private (List<DeviceEntry> Removed, bool InheritDefault) DetachSupersededLocked(string cleanClient, string? normIp)
+    {
+        var oldItems = _state.Devices
+            .Where(device =>
+                string.Equals(device.ClientInstanceId, cleanClient, StringComparison.Ordinal) ||
+                (device.ClientInstanceId is null && normIp is not null &&
+                 string.Equals(device.LastKnownIp, normIp, StringComparison.Ordinal) && !device.IsOnline))
+            .ToList();
+        var inheritDefault = oldItems.Any(device => device.IsDefault);
+        foreach (var old in oldItems)
+        {
+            _state.Devices.Remove(old);
+        }
+
+        return (oldItems, inheritDefault);
+    }
+
+    public IReadOnlyList<string> BindClientInstance(string deviceId, string? clientInstanceId, string? deviceName = null)
+    {
+        lock (_gate)
+        {
+            var removedIds = new List<string>();
+            var target = FindLocked(deviceId);
+            if (target is null)
+            {
+                return removedIds;
+            }
+
+            if (!string.IsNullOrWhiteSpace(deviceName))
+            {
+                target.DeviceName = CleanName(deviceName, target.Platform);
+            }
+
+            if (!string.IsNullOrWhiteSpace(clientInstanceId))
+            {
+                target.ClientInstanceId = clientInstanceId.Trim();
+                var duplicates = _state.Devices
+                    .Where(device => !ReferenceEquals(device, target) &&
+                                     string.Equals(device.ClientInstanceId, target.ClientInstanceId,
+                                         StringComparison.Ordinal))
+                    .ToList();
+                if (duplicates.Count > 0)
+                {
+                    var duplicateDefault = duplicates.Any(device => device.IsDefault);
+                    foreach (var duplicate in duplicates)
+                    {
+                        _state.Devices.Remove(duplicate);
+                        removedIds.Add(duplicate.DeviceId);
+                    }
+
+                    if (duplicateDefault)
+                    {
+                        foreach (var other in _state.Devices)
+                        {
+                            other.IsDefault = ReferenceEquals(other, target);
+                        }
+
+                        target.IsDefault = true;
+                    }
+                }
+            }
+
+            SaveLocked();
+            foreach (var oldId in removedIds)
+            {
+                try
+                {
+                    DeviceReplaced?.Invoke(oldId);
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            return removedIds;
+        }
+    }
+
     private DeviceEntry? FindLocked(string? deviceId)
     {
         if (string.IsNullOrEmpty(deviceId))
@@ -374,6 +551,9 @@ public sealed class DeviceStore : IDisposable
 
                     device.Platform = NormalizePlatform(device.Platform);
                     device.DeviceName = CleanName(device.DeviceName, device.Platform);
+                    device.ClientInstanceId = string.IsNullOrWhiteSpace(device.ClientInstanceId)
+                        ? null
+                        : device.ClientInstanceId.Trim();
                     device.LastKnownIp = NormalizeIp(device.LastKnownIp);
                     device.IsOnline = false;
                     state.Devices.Add(device);
@@ -474,6 +654,7 @@ public sealed class DeviceStore : IDisposable
         public string DeviceId { get; set; } = string.Empty;
         public string DeviceName { get; set; } = string.Empty;
         public string Platform { get; set; } = "harmonyos";
+        public string? ClientInstanceId { get; set; }
         public string CredentialHash { get; set; } = string.Empty;
         public string? LastKnownIp { get; set; }
         public bool IsDefault { get; set; }

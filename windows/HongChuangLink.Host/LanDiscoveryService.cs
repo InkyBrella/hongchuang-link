@@ -16,7 +16,7 @@ namespace HongChuangLink.Host;
 public sealed class LanDiscoveryService : IDisposable
 {
     public const int DiscoveryPort = 45876;
-    public static TimeSpan DiscoveredWindow { get; } = TimeSpan.FromSeconds(30);
+    public static TimeSpan DiscoveredWindow { get; } = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan BroadcastInterval = TimeSpan.FromSeconds(5);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -265,6 +265,16 @@ public sealed class LanDiscoveryService : IDisposable
 
         if (string.Equals(frame.InstanceId, _instanceId, StringComparison.Ordinal))
         {
+            return;
+        }
+
+        if (string.Equals(frame.Type, "hcl_bye", StringComparison.Ordinal))
+        {
+            if (_received.TryRemove(frame.InstanceId!, out _))
+            {
+                NotifyDiscoveredChanged();
+            }
+
             return;
         }
 

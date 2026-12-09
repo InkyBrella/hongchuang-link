@@ -32,8 +32,27 @@ interface CachedBeaconEntry {
   seenMs: number;
 }
 
-const phoneInstanceId: string = 'hm-' + Date.now().toString(36) + '-' +
-  Math.floor(Math.random() * 1000000).toString(36);
+interface ByeFrame {
+  type: string;
+  version: number;
+  instanceId: string;
+}
+
+let activeInstanceId: string = '';
+
+function fallbackTempInstanceId(): string {
+  return 'hm-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1000000).toString(36);
+}
+
+function ensureActiveInstanceId(clientInstanceId: string): string {
+  if (clientInstanceId.length > 0) {
+    activeInstanceId = clientInstanceId;
+  }
+  if (activeInstanceId.length === 0) {
+    activeInstanceId = fallbackTempInstanceId();
+  }
+  return activeInstanceId;
+}
 
 let udp: socket.UDPSocket | undefined = undefined;
 let socketBound: boolean = false;
@@ -79,8 +98,8 @@ function buildPhoneBeacon(): DiscoveryFrame {
   const beacon: DiscoveryFrame = {
     type: 'hcl_beacon',
     version: 1,
-    instanceId: phoneInstanceId,
-    deviceName: localPhoneDisplayName(),
+    instanceId: activeInstanceId,
+    deviceName: localPhoneDisplayName(activeInstanceId),
     platform: 'harmonyos',
     httpsPort: 0
   };
@@ -91,8 +110,8 @@ function buildPhoneProbe(): DiscoveryFrame {
   const probe: DiscoveryFrame = {
     type: 'hcl_probe',
     version: 1,
-    instanceId: phoneInstanceId,
-    deviceName: localPhoneDisplayName(),
+    instanceId: activeInstanceId,
+    deviceName: localPhoneDisplayName(activeInstanceId),
     platform: 'harmonyos',
     httpsPort: 0
   };
@@ -205,7 +224,7 @@ function handleMessage(info: socket.SocketMessageInfo): void {
   if (frame === undefined) {
     return;
   }
-  if (frame.instanceId === phoneInstanceId) {
+  if (activeInstanceId.length > 0 && frame.instanceId === activeInstanceId) {
     return;
   }
   if (frame.type === 'hcl_beacon') {
@@ -276,6 +295,27 @@ async function broadcastPhoneBeacon(): Promise<void> {
   }
 }
 
+async function broadcastPhoneBye(): Promise<void> {
+  const instance = udp;
+  if (instance === undefined || activeInstanceId.length === 0) {
+    return;
+  }
+  const bye: ByeFrame = { type: 'hcl_bye', version: 1, instanceId: activeInstanceId };
+  const payload = JSON.stringify(bye);
+  const targets: string[] = broadcastTargets.length > 0 ? broadcastTargets : ['255.255.255.255'];
+  for (let round = 0; round < 2; round++) {
+    for (let index = 0; index < targets.length; index++) {
+      try {
+        await instance.send({
+          data: payload,
+          address: { address: targets[index], port: discoveryPort, family: 1 }
+        });
+      } catch (_) {
+      }
+    }
+  }
+}
+
 function startBroadcastTimer(): void {
   if (broadcastTimer >= 0) {
     return;
@@ -283,7 +323,7 @@ function startBroadcastTimer(): void {
   broadcastTimer = setInterval(() => {
     broadcastPhoneBeacon().catch(() => {
     });
-  }, 5000);
+  }, 4000);
 }
 
 function stopBroadcastTimer(): void {
@@ -294,10 +334,13 @@ function stopBroadcastTimer(): void {
 }
 
 export async function syncPhoneDiscoveryResponder(autoScanEnabled: boolean,
-  knownIps: string[]): Promise<void> {
+  knownIps: string[], clientInstanceId: string = ''): Promise<void> {
+  ensureActiveInstanceId(clientInstanceId);
   if (!autoScanEnabled) {
     responderEnabled = false;
     stopBroadcastTimer();
+    broadcastPhoneBye().catch(() => {
+    });
     return;
   }
   responderEnabled = true;
@@ -310,6 +353,8 @@ export async function syncPhoneDiscoveryResponder(autoScanEnabled: boolean,
 export function stopPhoneDiscoveryResponder(): void {
   responderEnabled = false;
   stopBroadcastTimer();
+  broadcastPhoneBye().catch(() => {
+  });
 }
 
 async function enrichEntry(entry: CachedBeaconEntry, pairedSet: Set<string>): Promise<DiscoveredComputerInfo> {
@@ -348,7 +393,8 @@ async function enrichEntry(entry: CachedBeaconEntry, pairedSet: Set<string>): Pr
 }
 
 export async function discoverNearbyComputers(knownIps: string[],
-  pairedServerIds: string[]): Promise<DiscoveredComputerInfo[]> {
+  pairedServerIds: string[], clientInstanceId: string = ''): Promise<DiscoveredComputerInfo[]> {
+  ensureActiveInstanceId(clientInstanceId);
   await ensureSocket();
   const instance = udp;
   if (instance === undefined) {
