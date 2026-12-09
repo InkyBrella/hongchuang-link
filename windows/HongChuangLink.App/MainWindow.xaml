@@ -15,6 +15,7 @@
 
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
@@ -68,9 +69,60 @@
             </Grid>
         </Border>
 
+        <!-- 全局连接通知浮层卡片：设备上线/断开/撤销授权时醒目提醒 -->
+        <Border x:Name="ConnectionNoticeBanner"
+                Grid.Row="1"
+                Visibility="Collapsed"
+                Margin="20,10,20,0"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="16,12">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Border x:Name="ConnectionNoticeBadgeBorder"
+                        Background="#2563EB"
+                        CornerRadius="4"
+                        Padding="10,4"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="ConnectionNoticeBadgeText"
+                               Text="已连接"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="White" />
+                </Border>
+
+                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                    <TextBlock x:Name="ConnectionNoticeTitleText"
+                               Text=""
+                               FontSize="15"
+                               FontWeight="SemiBold"
+                               TextWrapping="Wrap" />
+                    <TextBlock x:Name="ConnectionNoticeDetailText"
+                               Text=""
+                               FontSize="12"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+
+                <Button x:Name="DismissConnectionNoticeButton"
+                        Grid.Column="2"
+                        Content="关闭"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="关闭连接提醒"
+                        Click="OnDismissConnectionNoticeClick" />
+            </Grid>
+        </Border>
+
         <!-- 主体侧边导航：设备、传输、收件箱，底部为设置 -->
         <NavigationView x:Name="MainNavView"
-                        Grid.Row="1"
+                        Grid.Row="2"
                         IsBackButtonVisible="Collapsed"
                         IsSettingsVisible="False"
                         PaneDisplayMode="Left"

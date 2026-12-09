@@ -43,12 +43,18 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<PairedDeviceSnapshot> _pairedDevices = [];
     private ConnectionPreferencesSnapshot _connectionPreferences =
         new(false, false, true, "defaultOnly");
+    private readonly Dictionary<string, (string Name, bool IsOnline)> _previousDeviceStates = new(StringComparer.Ordinal);
+    private bool _deviceStatesInitialized;
+    private readonly DispatcherTimer _connectionNoticeTimer = new();
 
     public MainWindow()
     {
         InitializeComponent();
         ApplyBrandIcons();
         AppWindow.Resize(new SizeInt32(1160, 820));
+
+        _connectionNoticeTimer.Interval = TimeSpan.FromSeconds(6);
+        _connectionNoticeTimer.Tick += OnConnectionNoticeTimerTick;
 
         var candidates = DiagnosticsHostService.GetCandidateIpv4Addresses();
         NetworkInterfaceComboBox.ItemsSource = candidates;
@@ -214,7 +220,9 @@ public sealed partial class MainWindow : Window
         CheckProbeHealthButton.IsEnabled = _diagnostics.IsRunning && !_shareBusy;
         ProbeStateBadgeText.Text = _diagnostics.IsRunning ? $"运行中 ({_diagnostics.EndpointText})" : "未运行";
 
-        var paired = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
+        var pairedDevices = DiscoveryControlBridge.GetPairedDevices(_diagnostics);
+        var onlineDevices = pairedDevices.Where(d => d.IsOnline).ToList();
+        var qrSessionPaired = _diagnostics.IsRunning && _diagnostics.Pairing is { IsPaired: true };
 
         if (!_diagnostics.IsRunning)
         {
@@ -226,10 +234,22 @@ public sealed partial class MainWindow : Window
             PairingSessionSummaryText.Text = $"当前连接会话：仅诊断探针运行中（{_diagnostics.EndpointText}），如需配对收发请先点击「停止连接会话」。";
             ScenarioBannerText.Text = $"开发诊断探针运行中（{_diagnostics.EndpointText}）";
         }
-        else if (paired)
+        else if (onlineDevices.Count > 0)
         {
-            PairingSessionSummaryText.Text = $"当前连接会话：已配对鸿蒙手机（{_diagnostics.EndpointText}），可双向收发文件。";
-            ScenarioBannerText.Text = $"已配对鸿蒙手机（{_diagnostics.EndpointText}）· 可双向收发文件";
+            var primaryName = string.IsNullOrWhiteSpace(onlineDevices[0].DeviceName)
+                ? "鸿蒙手机"
+                : onlineDevices[0].DeviceName;
+            PairingSessionSummaryText.Text =
+                $"已在线连接 {primaryName}（{_diagnostics.EndpointText}）· 可双向收发文件";
+            ScenarioBannerText.Text =
+                $"已在线连接 {primaryName}（{_diagnostics.EndpointText}）· 可双向收发文件";
+        }
+        else if (pairedDevices.Count > 0 || qrSessionPaired)
+        {
+            PairingSessionSummaryText.Text =
+                $"已保存 {Math.Max(pairedDevices.Count, 1)} 台已授权手机（监听 {_diagnostics.EndpointText}），打开手机端应用将自动恢复在线连接，当前也可直接传输文件。";
+            ScenarioBannerText.Text =
+                $"已保存 {Math.Max(pairedDevices.Count, 1)} 台已授权手机（{_diagnostics.EndpointText}）· 待重连";
         }
         else
         {
@@ -237,12 +257,24 @@ public sealed partial class MainWindow : Window
             ScenarioBannerText.Text = $"监听中（{_diagnostics.EndpointText}）· 等待鸿蒙手机扫码确认";
         }
 
-        if (paired)
+        if (onlineDevices.Count > 0)
         {
+            var primaryName = string.IsNullOrWhiteSpace(onlineDevices[0].DeviceName)
+                ? "鸿蒙手机"
+                : onlineDevices[0].DeviceName;
             PairedPhoneBadgeBorder.Background = BrushOf(0x1E, 0x8E, 0x3E);
             PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
-            PairedPhoneBadgeText.Text = "已连接会话";
-            PairedPhoneDetailText.Text = $"已配对鸿蒙手机（{_diagnostics.EndpointText}）。点击「停止连接会话」可撤销当前配对凭证。";
+            PairedPhoneBadgeText.Text = onlineDevices.Count == 1 ? "手机在线" : $"在线（{onlineDevices.Count} 台）";
+            PairedPhoneDetailText.Text =
+                $"已在线连接 {primaryName}（{_diagnostics.EndpointText}）· 可双向收发文件";
+        }
+        else if (pairedDevices.Count > 0 || qrSessionPaired)
+        {
+            PairedPhoneBadgeBorder.Background = BrushOf(0x25, 0x63, 0xEB);
+            PairedPhoneBadgeText.Foreground = new SolidColorBrush(Colors.White);
+            PairedPhoneBadgeText.Text = "已配对 · 待重连";
+            PairedPhoneDetailText.Text =
+                $"已保存 {Math.Max(pairedDevices.Count, 1)} 台已授权手机（监听 {_diagnostics.EndpointText}），打开手机端应用将自动恢复在线连接，当前也可直接传输文件。";
         }
         else
         {
@@ -353,9 +385,118 @@ public sealed partial class MainWindow : Window
         _discoveredDevices = DiscoveryControlBridge.GetDiscoveredDevices(_diagnostics);
         _pairedDevices = DiscoveryControlBridge.GetPairedDevices(_diagnostics);
 
+        UpdateConnectionNotices();
+
         RenderPendingPairRequests();
         RenderDiscoveredDevices();
         RenderPairedDevices();
+    }
+
+    private void UpdateConnectionNotices()
+    {
+        if (!_deviceStatesInitialized)
+        {
+            _previousDeviceStates.Clear();
+            foreach (var device in _pairedDevices)
+            {
+                _previousDeviceStates[device.DeviceId] = (ResolveDeviceName(device), device.IsOnline);
+            }
+            _deviceStatesInitialized = true;
+
+            var firstOnline = _pairedDevices.FirstOrDefault(device => device.IsOnline);
+            if (firstOnline is not null)
+            {
+                var name = ResolveDeviceName(firstOnline);
+                var ip = string.IsNullOrWhiteSpace(firstOnline.LastKnownIp) ? "地址未知" : firstOnline.LastKnownIp;
+                ShowConnectionNotice(
+                    "已连接",
+                    BrushOf(0x1E, 0x8E, 0x3E),
+                    $"手机已在线连接：{name}（{ip}）",
+                    "已自动建立安全控制通道，可直接双向收发文件。");
+            }
+
+            return;
+        }
+
+        foreach (var device in _pairedDevices)
+        {
+            var name = ResolveDeviceName(device);
+            if (!_previousDeviceStates.TryGetValue(device.DeviceId, out var previous))
+            {
+                if (device.IsOnline)
+                {
+                    var ip = string.IsNullOrWhiteSpace(device.LastKnownIp) ? "地址未知" : device.LastKnownIp;
+                    ShowConnectionNotice(
+                        "已连接",
+                        BrushOf(0x1E, 0x8E, 0x3E),
+                        $"手机已上线连接：{name}",
+                        $"来源 IP：{ip} · 安全控制通道已建立，可直接双向收发文件。");
+                }
+
+                _previousDeviceStates[device.DeviceId] = (name, device.IsOnline);
+                continue;
+            }
+
+            if (!previous.IsOnline && device.IsOnline)
+            {
+                var ip = string.IsNullOrWhiteSpace(device.LastKnownIp) ? "地址未知" : device.LastKnownIp;
+                ShowConnectionNotice(
+                    "已连接",
+                    BrushOf(0x1E, 0x8E, 0x3E),
+                    $"手机已上线连接：{name}",
+                    $"来源 IP：{ip} · 安全控制通道已建立，可直接双向收发文件。");
+            }
+            else if (previous.IsOnline && !device.IsOnline)
+            {
+                ShowConnectionNotice(
+                    "已断开",
+                    BrushOf(0xD9, 0x77, 0x06),
+                    $"手机控制连接已断开：{name}",
+                    "手机回到前台且处于同一局域网时将按自动连接策略重连。");
+            }
+
+            _previousDeviceStates[device.DeviceId] = (name, device.IsOnline);
+        }
+
+        var latestIds = _pairedDevices.Select(device => device.DeviceId).ToHashSet(StringComparer.Ordinal);
+        var removedIds = _previousDeviceStates.Keys.Where(id => !latestIds.Contains(id)).ToList();
+        foreach (var removedId in removedIds)
+        {
+            var removedName = _previousDeviceStates[removedId].Name;
+            ShowConnectionNotice(
+                "已撤销",
+                BrushOf(0xC0, 0x28, 0x28),
+                $"已撤销设备授权：{removedName}",
+                "该设备的连接凭证已立即作废。");
+            _previousDeviceStates.Remove(removedId);
+        }
+    }
+
+    private static string ResolveDeviceName(PairedDeviceSnapshot device) =>
+        string.IsNullOrWhiteSpace(device.DeviceName) ? "鸿蒙手机" : device.DeviceName;
+
+    private void ShowConnectionNotice(string badge, SolidColorBrush badgeColor, string title, string detail)
+    {
+        ConnectionNoticeBadgeText.Text = badge;
+        ConnectionNoticeBadgeBorder.Background = badgeColor;
+        ConnectionNoticeTitleText.Text = title;
+        ConnectionNoticeDetailText.Text = detail;
+        ConnectionNoticeBanner.Visibility = Visibility.Visible;
+
+        _connectionNoticeTimer.Stop();
+        _connectionNoticeTimer.Start();
+    }
+
+    private void OnConnectionNoticeTimerTick(object? sender, object e)
+    {
+        _connectionNoticeTimer.Stop();
+        ConnectionNoticeBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void OnDismissConnectionNoticeClick(object sender, RoutedEventArgs e)
+    {
+        _connectionNoticeTimer.Stop();
+        ConnectionNoticeBanner.Visibility = Visibility.Collapsed;
     }
 
     private void RenderPendingPairRequests()
@@ -1402,6 +1543,7 @@ public sealed partial class MainWindow : Window
         }
 
         _isClosingCleanedUp = true;
+        _connectionNoticeTimer.Stop();
         args.Handled = true;
         try
         {

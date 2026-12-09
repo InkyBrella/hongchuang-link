@@ -6,6 +6,8 @@ import { isWindowsEndpoint, PairingInvitation, PairingPreview, parsePairingCode,
   parsePairingCredential } from '../pairing/PairingCode';
 import { applyHttpsTrust, lanRequestOptions, redeemPairing, windowsConnectionMessage } from '../pairing/PairingConnection';
 import { testM0ControlWebSocket } from '../pairing/M0WebSocketProbe';
+import { PairedComputerRecord, upsertPairedComputerRecord } from '../discovery/DeviceSettingsStore';
+import { controlChannelManager } from '../discovery/ControlChannelManager';
 import { UploadPanel } from '../upload/UploadPanel';
 import { DownloadPanel } from '../download/DownloadPanel';
 
@@ -137,6 +139,26 @@ export struct DiagnosticsView {
       } catch (_) {
         this.scanStatus = '手机未能保存配对。请在 Windows 停止接收并重新生成配对码。';
         return;
+      }
+      const context = this.getUIContext().getHostContext();
+      if (context !== undefined) {
+        const record: PairedComputerRecord = {
+          deviceId: device.deviceId,
+          deviceName: 'Windows 电脑',
+          address: invitation.address,
+          port: invitation.port,
+          serverId: '',
+          caDer: invitation.caDer,
+          pin: invitation.pin,
+          isDefault: true,
+          lastSeenMs: Date.now()
+        };
+        try {
+          await upsertPairedComputerRecord(context, record);
+        } catch (_) {
+          // 多设备表写入失败不阻断配对结果，仍继续建立控制连接。
+        }
+        controlChannelManager().applyAutoConnectPolicy(context).catch(() => {});
       }
       this.savedPairing = {
         address: invitation.address, port: invitation.port, caDer: invitation.caDer,

@@ -120,6 +120,7 @@ export struct DevicesTabView {
   @State private actionStatus: string = '';
   @State private actionFailed: boolean = false;
   @State private autoScanEnabled: boolean = true;
+  @State private connectingDeviceId: string = '';
   private pollTimer: number = -1;
   private controlHandler: () => void = () => {};
 
@@ -278,11 +279,24 @@ export struct DevicesTabView {
     if (context === undefined) {
       return;
     }
-    const result = await connectComputer(context, deviceId);
-    this.actionStatus = result.statusText;
-    this.actionFailed = result.isError;
-    await this.reloadPaired();
-    this.onRefreshPairing();
+    if (this.connectingDeviceId.length > 0) {
+      return;
+    }
+    this.connectingDeviceId = deviceId;
+    this.actionFailed = false;
+    this.actionStatus = '正在连接该电脑…';
+    try {
+      const result = await connectComputer(context, deviceId);
+      this.actionStatus = result.statusText;
+      this.actionFailed = result.isError;
+      if (result.isError) {
+        this.getUIContext().getPromptAction().showToast({ message: result.statusText, duration: 2800 });
+      }
+    } finally {
+      this.connectingDeviceId = '';
+      await this.reloadPaired();
+      this.onRefreshPairing();
+    }
   }
 
   private async disconnectPaired(deviceId: string): Promise<void> {
@@ -382,10 +396,11 @@ export struct DevicesTabView {
             .fontColor('#D93026')
             .onClick(() => { this.disconnectPaired(item.deviceId); })
         } else {
-          Button('连接')
+          Button(this.connectingDeviceId === item.deviceId ? '连接中…' : '连接')
             .id(`paired-connect-${item.deviceId}`)
             .fontSize(12)
             .height(30)
+            .enabled(this.connectingDeviceId.length === 0)
             .onClick(() => { this.connectPaired(item.deviceId); })
         }
         Button('发送/接收文件')
